@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8fafc">
+  <title>SmartHire — HR Resume Management</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main id="login-screen" class="login-screen">
+    <section class="login-card">
+      <div class="brand-mark large">S</div>
+      <p class="eyebrow">SMART HIRING, SIMPLIFIED</p>
+      <h1>Welcome back</h1>
+      <p class="login-subtitle">Sign in to your HR workspace.</p>
+      <div id="login-error" class="alert error hidden" role="alert"></div>
+      <form id="login-form">
+        <label>Email address<input id="login-email" type="email" autocomplete="username" placeholder="you@company.com" required></label>
+        <label>Password<input id="login-password" type="password" autocomplete="current-password" placeholder="Enter your password" required></label>
+        <button class="button primary full" type="submit">Sign In <span aria-hidden="true">→</span></button>
+      </form>
+      <p class="login-foot">SmartHire <span>·</span> HR workspace</p>
+    </section>
+  </main>
+
+  <div id="app" class="app-shell hidden">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="SmartHire home"><span class="brand-mark">S</span><span>Smart<span>Hire</span></span></a>
+      <nav class="mode-switch" aria-label="Workspace mode">
+        <button id="tab-upload" class="mode-tab active" type="button">Upload Resume</button>
+        <button id="tab-view" class="mode-tab" type="button">View Resumes <span id="nav-count" class="count-badge">0</span></button>
+      </nav>
+      <div class="user-controls">
+        <button id="account-menu-trigger" class="account-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span id="user-avatar" class="user-avatar">HR</span><span id="user-name" class="user-name">HR User</span><span class="menu-chevron" aria-hidden="true">⌄</span></button>
+        <div id="account-menu" class="account-menu hidden" role="menu">
+          <button type="button" role="menuitem" data-account-action="settings"><span>⚙</span>Account settings</button>
+          <button type="button" role="menuitem" data-account-action="activity"><span>◷</span>Activity history</button>
+          <div class="menu-divider"></div>
+          <button type="button" role="menuitem" data-account-action="logout"><span>↪</span>Sign out</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <div class="workspace-heading"><div><h1 id="page-title">Add a candidate</h1></div>
+        <details class="overview-dropdown">
+          <summary><span class="overview-icon">▤</span>Overview<span class="menu-chevron" aria-hidden="true">⌄</span></summary>
+          <div class="overview-menu" aria-label="Candidate overview">
+            <article class="kpi-card"><span class="kpi-icon indigo">▤</span><div><p>Total Resumes</p><strong id="kpi-total">0</strong></div></article>
+            <article class="kpi-card"><span class="kpi-icon green">●</span><div><p>Selected Profiles</p><strong id="kpi-select">0</strong></div></article>
+            <article class="kpi-card"><span class="kpi-icon orange">●</span><div><p>On Hold / Future</p><strong id="kpi-hold">0</strong></div></article>
+            <article class="kpi-card"><span class="kpi-icon violet">⌁</span><div><p>Avg. Experience</p><strong><span id="kpi-experience">0</span><small> yrs</small></strong></div></article>
+          </div>
+        </details>
+      </div>
+
+      <section id="upload-view" class="view-panel">
+        <form id="candidate-form" class="candidate-layout">
+          <section class="panel upload-panel">
+            <div class="panel-heading"><div><span class="step-index">01</span><div><h2>Resume attachment</h2><p>Upload a file for this profile</p></div></div></div>
+            <label class="field-label" for="upload-role">Job role</label>
+            <select id="upload-role" class="control"><option value="">Select a role</option></select>
+            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose a resume file">
+              <input id="resume-file" type="file" accept=".pdf,.jpeg,.jpg,.png,.docx" hidden>
+              <span class="upload-icon">↑</span><strong>Drop your file here</strong><span>or <button id="browse-button" class="text-button" type="button">browse files</button></span>
+              <small>PDF, JPEG, PNG or DOCX · up to 20 MB</small>
+            </div>
+            <div id="file-status" class="file-status"><span class="status-dot"></span><span>No file selected</span></div>
+            <div id="attachment-card" class="attachment-card hidden">
+              <div id="attachment-preview" class="attachment-preview"></div>
+              <div class="attachment-info"><strong id="attachment-name"></strong><span id="attachment-meta"></span></div>
+              <div class="attachment-actions"><button id="preview-file-button" type="button" class="button secondary small">Preview File</button><button id="remove-file-button" type="button" class="button quiet small">Remove</button></div>
+            </div>
+            <div class="attachment-note"><span class="note-icon">↳</span><span>Files are stored privately. Candidate details are entered manually.</span></div>
+          </section>
+
+          <section class="panel profile-panel">
+            <div class="panel-heading"><div><span class="step-index">02</span><div><h2>Candidate profile</h2><p>Enter candidate details</p></div></div><span id="form-mode" class="form-mode hidden">Updating existing profile</span></div>
+            <div id="duplicate-alert" class="alert warning hidden"><span>Possible duplicate profile found.</span><button id="update-existing-button" type="button" class="text-button">Update Existing Profile</button></div>
+            <fieldset class="form-section">
+              <legend>Identity &amp; contact</legend>
+              <div class="form-grid two">
+                <label>Full name <em>*</em><input id="full_name" name="full_name" class="control" maxlength="160" required placeholder="Candidate name"></label>
+                <label>Email ID <em>*</em><input id="email" name="email" class="control" type="email" maxlength="320" required placeholder="name@email.com"></label>
+                <label>Phone number <em>*</em><input id="phone" name="phone" class="control" type="tel" maxlength="40" required placeholder="+1 555 000 0000"></label>
+                <label>Assigned job role <em>*</em><select id="role" name="role" class="control" required></select></label>
+              </div>
+            </fieldset>
+            <fieldset class="form-section">
+              <legend>Location, experience &amp; compensation</legend>
+              <div class="form-grid two">
+                <label>Current location <em>*</em><input id="current_location" name="current_location" class="control" required maxlength="160" placeholder="City, country"></label>
+                <label>Preferred location<input id="preferred_location" name="preferred_location" class="control" maxlength="160" placeholder="City or remote"></label>
+                <label>Experience in years <em>*</em><input id="experience" name="experience" class="control" type="number" min="0" max="80" step="0.5" required placeholder="0"></label>
+                <label>Notice period<input id="notice_period" name="notice_period" class="control" maxlength="100" placeholder="e.g. 30 days"></label>
+                <label>Current salary<input id="current_salary" name="current_salary" class="control" maxlength="100" placeholder="e.g. $80,000"></label>
+                <label>Expected salary<input id="expected_salary" name="expected_salary" class="control" maxlength="100" placeholder="e.g. $95,000"></label>
+                <label>Education / degree <em>*</em><input id="education" name="education" class="control" required maxlength="240" placeholder="Degree or qualification"></label>
+                <label>Skills<input id="skills" name="skills" class="control" maxlength="1200" placeholder="React, Python, SQL"></label>
+              </div>
+            </fieldset>
+            <fieldset class="form-section last">
+              <legend>HR evaluation &amp; status</legend>
+              <div class="form-grid two">
+                <label>Profile status <em>*</em><span class="status-picker">
+                  <select id="status" name="status" class="hidden" aria-hidden="true" tabindex="-1">
+                    <option value="select">Select</option><option value="hold">Hold</option><option value="reject">Reject</option><option value="future">Consider in Future</option>
+                  </select>
+                  <button id="status-trigger" class="status-picker-trigger" type="button" aria-haspopup="listbox" aria-expanded="false"><i id="status-current-dot" class="status-dot select"></i><span id="status-current-label">Select</span><span class="picker-chevron">⌄</span></button>
+                  <span id="status-options" class="status-options hidden" role="listbox" aria-label="Profile status">
+                    <button type="button" role="option" data-profile-status="select"><i class="status-dot select"></i>Select</button>
+                    <button type="button" role="option" data-profile-status="hold"><i class="status-dot hold"></i>Hold</button>
+                    <button type="button" role="option" data-profile-status="reject"><i class="status-dot reject"></i>Reject</button>
+                    <button type="button" role="option" data-profile-status="future"><i class="status-dot future"></i>Consider in Future</button>
+                  </span>
+                </span></label>
+                <label>Date <em>*</em><input id="profile_date" name="profile_date" class="control" type="date" required></label>
+                <label class="span-two">Remarks<input id="remarks" name="remarks" class="control" maxlength="500" placeholder="Short note"></label>
+                <label class="span-two">Feedback<textarea id="feedback" name="feedback" class="control" rows="3" maxlength="3000" placeholder="Interview feedback"></textarea></label>
+              </div>
+            </fieldset>
+            <div class="form-actions"><button id="clear-button" class="button secondary" type="button">Clear Form</button><button id="save-button" class="button primary" type="submit"><span>Save Candidate</span><span aria-hidden="true">→</span></button></div>
+          </section>
+        </form>
+      </section>
+
+      <section id="list-view" class="view-panel hidden">
+        <section class="panel filters-panel">
+          <div class="filters-heading"><div><h2>Candidate profiles</h2><span id="match-count" class="match-count">Showing 0 candidates</span></div>
+            <div class="date-filter-controls"><div class="segmented" role="group" aria-label="Date range"><button type="button" data-date-mode="all" class="selected">All Dates</button><button type="button" data-date-mode="date">Date</button><button type="button" data-date-mode="month">Month</button></div><input id="date-filter" class="control compact hidden" type="date" aria-label="Filter by date"><input id="month-filter" class="control compact hidden" type="month" aria-label="Filter by month"><button id="reset-filters" class="button quiet small" type="button">Reset Filters</button></div>
+          </div>
+          <div class="filter-grid">
+            <label class="search-field"><span>⌕</span><input id="search-filter" class="control" type="search" placeholder="Name or keyword"></label>
+            <select id="location-filter" class="control"><option value="">All locations</option></select>
+            <select id="role-filter" class="control"><option value="">All job roles</option></select>
+            <select id="experience-filter" class="control"><option value="">Any experience</option><option value="0-2">0–2 Years</option><option value="2-5">2–5 Years</option><option value="5+">5+ Years</option></select>
+          </div>
+          <div class="status-pills" role="group" aria-label="Filter by profile status">
+            <button class="status-pill active" type="button" data-status-filter="">All Profiles</button>
+            <button class="status-pill" type="button" data-status-filter="select"><i class="status-dot select"></i>Select</button>
+            <button class="status-pill" type="button" data-status-filter="hold"><i class="status-dot hold"></i>Hold</button>
+            <button class="status-pill" type="button" data-status-filter="reject"><i class="status-dot reject"></i>Reject</button>
+            <button class="status-pill" type="button" data-status-filter="future"><i class="status-dot future"></i>Consider in Future</button>
+          </div>
+        </section>
+        <section id="bulk-toolbar" class="bulk-toolbar hidden" aria-label="Bulk candidate actions">
+          <label class="select-visible"><input id="select-visible" type="checkbox"><span>Select visible</span></label>
+          <span id="selection-count" class="selection-count">0 selected</span>
+          <label class="bulk-status-label" for="bulk-status">Set status</label>
+          <select id="bulk-status" class="control compact" aria-label="New status">
+            <option value="select">Select</option><option value="hold">Hold</option><option value="reject">Reject</option><option value="future">Consider in Future</option>
+          </select>
+          <button id="apply-bulk-status" class="button primary small" type="button">Update status</button>
+          <button id="clear-selection" class="button quiet small" type="button">Clear selection</button>
+          <button id="export-csv" class="button secondary small" type="button">↓ Export CSV</button>
+        </section>
+        <div id="candidate-grid" class="candidate-grid"></div>
+        <div id="empty-state" class="empty-state hidden"><span class="empty-icon">⌕</span><h3>No candidates found</h3><p>Try adjusting your filters or add a new candidate.</p><button id="empty-upload-button" type="button" class="button primary">Upload Resume</button></div>
+      </section>
+    </div>
+  </div>
+
+  <div id="resume-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" data-close-modal></div><section class="modal-dialog resume-dialog">
+      <header class="modal-header"><div><span id="modal-format" class="format-badge">PDF</span><div><h2 id="modal-title">Candidate resume</h2><p id="modal-filename"></p></div></div><div class="modal-actions"><button id="modal-download" class="button secondary small" type="button">↓ Download</button><button class="icon-button" type="button" data-close-modal aria-label="Close">×</button></div></header>
+      <div id="resume-content" class="resume-content"></div>
+    </section>
+  </div>
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-backdrop" data-close-settings></div>
+    <section class="modal-dialog settings-dialog">
+      <header class="modal-header"><div><span class="settings-mark">⚙</span><div><h2 id="settings-title">Account settings</h2><p>Manage your HR profile and sign-in credentials</p></div></div><button class="icon-button" type="button" data-close-settings aria-label="Close">×</button></header>
+      <div class="settings-content">
+        <form id="profile-settings-form" class="settings-section">
+          <h3>Profile</h3>
+          <label>Display name<input id="settings-name" class="control" maxlength="100" required></label>
+          <label>Email address<input id="settings-email" class="control" type="email" maxlength="255" required></label>
+          <div class="settings-actions"><button class="button primary" type="submit">Save profile</button></div>
+        </form>
+        <form id="password-settings-form" class="settings-section">
+          <h3>Password</h3>
+          <label>Current password<input id="current-password" class="control" type="password" autocomplete="current-password" required></label>
+          <label>New password<input id="new-password" class="control" type="password" autocomplete="new-password" minlength="12" required><small>Use at least 12 characters.</small></label>
+          <div class="settings-actions"><button class="button secondary" type="submit">Update password</button></div>
+        </form>
+      </div>
+    </section>
+  </div>
+  <div id="activity-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="activity-title">
+    <div class="modal-backdrop" data-close-activity></div>
+    <section class="modal-dialog activity-dialog">
+      <header class="modal-header"><div><span class="settings-mark">◷</span><div><h2 id="activity-title">Activity history</h2><p>Recent changes in your workspace</p></div></div><button class="icon-button" type="button" data-close-activity aria-label="Close">×</button></header>
+      <div id="activity-list" class="activity-list"></div>
+    </section>
+  </div>
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

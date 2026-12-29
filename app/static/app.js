@@ -1,0 +1,475 @@
+(() => {
+  "use strict";
+  const ROLES = ["Full Stack Developer", "GenAI Engineer", "Backend Engineer", "Data Analyst", "UI/UX Designer", "DevOps Engineer", "Product Manager", "HR Specialist"];
+  const STATUS_LABEL = { select: "Select", hold: "Hold", reject: "Reject", future: "Consider in Future" };
+  const FILE_TYPES = ["PDF", "JPEG", "PNG", "DOCX", "MANUAL"];
+  const state = { token: null, user: null, candidates: [], visibleCandidates: [], selectedIds: new Set(), file: null, filePreviewUrl: null, modalObjectUrl: null, editingId: null, duplicateId: null, modalCandidate: null, filterStatus: "", dateMode: "all", menuId: null };
+  const $ = (id) => document.getElementById(id);
+  const safe = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+  const dateToday = () => new Date().toLocaleDateString("en-CA");
+  function storageGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
+  function storageSet(key, value) { try { localStorage.setItem(key, value); } catch { toast("Could not save your session on this device.", true); } }
+  function storageRemove(key) { try { localStorage.removeItem(key); } catch { /* Session can still end in memory. */ } }
+  function toast(message, error = false) {
+    const node = document.createElement("div"); node.className = `toast${error ? " error" : ""}`; node.textContent = message;
+    $("toast-region").append(node); window.setTimeout(() => node.remove(), 3200);
+  }
+  async function api(path, options = {}) {
+    const headers = new Headers(options.headers || {});
+    if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+    const response = await fetch(path, { ...options, headers });
+    const contentType = response.headers.get("content-type") || "";
+    const payload = contentType.includes("application/json") ? await response.json() : null;
+    if (response.status === 401 && state.token && payload?.detail === "Your session has expired. Please sign in again.") {
+      logout(false); throw new Error("Your session expired. Please sign in again.");
+    }
+    if (!response.ok) throw new Error(payload?.detail || "Something went wrong. Please try again.");
+    return payload;
+  }
+  function showLogin() { $("login-screen").classList.remove("hidden"); $("app").classList.add("hidden"); }
+  function showApp() { $("login-screen").classList.add("hidden"); $("app").classList.remove("hidden"); }
+  function syncModalLock() {
+    document.body.style.overflow = [...document.querySelectorAll(".modal")].some((modal) => !modal.classList.contains("hidden")) ? "hidden" : "";
+  }
+  function setUser(user) {
+    state.user = user; $("user-name").textContent = user.name;
+    $("user-avatar").textContent = user.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  }
+  function persistUser(user) {
+    setUser(user);
+    storageSet("smarthire_user", JSON.stringify({ name: user.name, email: user.email }));
+  }
+  async function login(email, password) {
+    const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "Unable to sign in.");
+    state.token = result.access_token; storageSet("smarthire_token", state.token);
+    persistUser({ name: result.name, email: result.email }); showApp(); await refreshCandidates(); toast(`Welcome, ${result.name}.`);
+  }
+  function logout(notify = true) {
+    state.token = null; state.user = null; state.candidates = []; state.visibleCandidates = []; state.selectedIds.clear();
+    if (state.filePreviewUrl) URL.revokeObjectURL(state.filePreviewUrl);
+    if (state.modalObjectUrl) URL.revokeObjectURL(state.modalObjectUrl);
+    state.filePreviewUrl = null; state.modalObjectUrl = null; state.modalCandidate = null;
+    document.querySelectorAll(".modal").forEach((modal) => modal.classList.add("hidden"));
+    document.body.style.overflow = "";
+    $("account-menu").classList.add("hidden"); $("account-menu-trigger").setAttribute("aria-expanded", "false");
+    storageRemove("smarthire_token"); storageRemove("smarthire_user");
+    $("login-password").value = ""; $("login-error").classList.add("hidden"); clearForm(); showLogin();
+    if (notify) toast("You have been signed out.");
+  }
+  function optionsFor(select, entries, placeholder, includeRoles = false) {
+    const selected = select.value; const values = [...new Set([...entries, ...(includeRoles ? ROLES : [])].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    select.replaceChildren(new Option(placeholder, ""), ...values.map((value) => new Option(value, value)));
+    if (values.includes(selected)) select.value = selected;
+  }
+  function populateRoleSelects() {
+    ["upload-role", "role"].forEach((id) => { const select = $(id); const selected = select.value; select.replaceChildren(new Option(id === "role" ? "Select a role" : "Select a role", ""), ...ROLES.map((role) => new Option(role, role))); if (ROLES.includes(selected)) select.value = selected; });
+  }
+  function stats() {
+    const count = state.candidates.length; const selected = state.candidates.filter((candidate) => candidate.status === "select").length;
+    const hold = state.candidates.filter((candidate) => ["hold", "future"].includes(candidate.status)).length;
+    const avg = count ? (state.candidates.reduce((sum, candidate) => sum + Number(candidate.experience || 0), 0) / count).toFixed(1).replace(/\.0$/, "") : "0";
+    $("kpi-total").textContent = count; $("kpi-select").textContent = selected; $("kpi-hold").textContent = hold; $("kpi-experience").textContent = avg; $("nav-count").textContent = count;
+  }
+  async function refreshCandidates() {
+    state.candidates = await api("/api/resumes"); stats(); refreshFilterOptions(); renderCandidates();
+    const hash = location.hash.match(/profile=([a-f0-9-]+)/i);
+    if (hash) { const candidate = state.candidates.find((item) => item.id === hash[1]); if (candidate) { switchTab("view"); await openResume(candidate); } }
+  }
+  function refreshFilterOptions() {
+    optionsFor($("location-filter"), state.candidates.map((candidate) => candidate.current_location), "All locations");
+    optionsFor($("role-filter"), state.candidates.map((candidate) => candidate.role), "All job roles");
+  }
+  function filterQuery() {
+    const params = new URLSearchParams(); const q = $("search-filter").value.trim();
+    if (q) params.set("q", q); if ($("location-filter").value) params.set("location", $("location-filter").value);
+    if ($("role-filter").value) params.set("role", $("role-filter").value);
+    const exp = $("experience-filter").value;
+    if (exp === "0-2") { params.set("exp_min", "0"); params.set("exp_max", "2"); }
+    if (exp === "2-5") { params.set("exp_min", "2"); params.set("exp_max", "5"); }
+    if (exp === "5+") params.set("exp_min", "5");
+    if (state.filterStatus) params.set("status", state.filterStatus);
+    if (state.dateMode === "date" && $("date-filter").value) params.set("date", $("date-filter").value);
+    if (state.dateMode === "month" && $("month-filter").value) params.set("month", $("month-filter").value);
+    return params;
+  }
+  async function renderCandidates() {
+    if (!state.token || $("list-view").classList.contains("hidden")) return;
+    try {
+      const candidates = await api(`/api/resumes?${filterQuery()}`);
+      state.visibleCandidates = candidates;
+      $("match-count").textContent = `Showing ${candidates.length} candidate${candidates.length === 1 ? "" : "s"}`;
+      $("candidate-grid").innerHTML = candidates.map(candidateCard).join("");
+      $("empty-state").classList.toggle("hidden", candidates.length !== 0);
+      $("candidate-grid").classList.toggle("hidden", candidates.length === 0);
+      updateBulkToolbar();
+    } catch (error) { toast(error.message, true); }
+  }
+  function initials(name) { return String(name || "").trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "C"; }
+  function formatDate(value) { if (!value) return "—"; const d = new Date(`${value}T00:00:00`); return Number.isNaN(d.valueOf()) ? value : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); }
+  function candidateCard(candidate) {
+    const fileType = FILE_TYPES.includes(candidate.file_type) ? candidate.file_type : "MANUAL";
+    const skills = String(candidate.skills || "").split(",").map((skill) => skill.trim()).filter(Boolean).slice(0, 8);
+    const menuOpen = state.menuId === candidate.id;
+    return `<article class="candidate-card" data-status="${safe(candidate.status)}">
+      <div class="candidate-top"><label class="candidate-select" aria-label="Select ${safe(candidate.full_name)}"><input type="checkbox" data-select-candidate="${safe(candidate.id)}" ${state.selectedIds.has(candidate.id) ? "checked" : ""}><span></span></label><span class="candidate-avatar">${safe(initials(candidate.full_name))}</span><div class="candidate-title"><h3>${safe(candidate.full_name)}</h3><span class="candidate-role">${safe(candidate.role)}</span></div>
+      <div class="candidate-actions"><span class="status-label"><i class="status-dot ${safe(candidate.status)}"></i>${safe(STATUS_LABEL[candidate.status] || "Select")}</span><span class="format-badge mini">${safe(fileType)}</span><button class="menu-button" type="button" data-menu="${safe(candidate.id)}" aria-label="Candidate actions" aria-expanded="${menuOpen}">⋮</button>
+      ${menuOpen ? `<div class="candidate-menu" role="menu"><button type="button" data-action="edit" data-id="${safe(candidate.id)}">Edit Profile</button><button type="button" data-action="download" data-id="${safe(candidate.id)}">Download Resume</button><button type="button" data-action="whatsapp" data-id="${safe(candidate.id)}">Share via WhatsApp</button><button type="button" data-action="telegram" data-id="${safe(candidate.id)}">Share via Telegram</button><button type="button" data-action="copy" data-id="${safe(candidate.id)}">Copy Profile Link</button></div>` : ""}</div></div>
+      <div class="contact-row"><span>✉ ${safe(candidate.email)}</span><span>☎ ${safe(candidate.phone)}</span><span>⌖ ${safe(candidate.current_location)}</span>${candidate.preferred_location ? `<span>◎ ${safe(candidate.preferred_location)}</span>` : ""}</div>
+      <div class="metric-row"><div class="metric"><span>Experience</span><strong>${safe(candidate.experience)} yrs</strong></div><div class="metric"><span>Current salary</span><strong>${safe(candidate.current_salary || "—")}</strong></div><div class="metric"><span>Expected</span><strong>${safe(candidate.expected_salary || "—")}</strong></div><div class="metric"><span>Notice</span><strong>${safe(candidate.notice_period || "—")}</strong></div></div>
+      <div class="education-line"><strong>Education</strong> · ${safe(candidate.education)}</div>
+      ${skills.length ? `<div class="skills-row">${skills.map((skill) => `<span class="skill-chip">${safe(skill)}</span>`).join("")}</div>` : ""}
+      ${(candidate.remarks || candidate.feedback) ? `<div class="feedback-box">${candidate.remarks ? `<strong>Remarks:</strong> ${safe(candidate.remarks)} ` : ""}${candidate.feedback ? `<strong>Feedback:</strong> ${safe(candidate.feedback)}` : ""}</div>` : ""}
+      <div class="candidate-footer"><span class="saved-date">Added ${safe(formatDate(candidate.profile_date))}</span><button class="view-resume" type="button" data-view="${safe(candidate.id)}">View Resume</button></div>
+      </article>`;
+  }
+  function switchTab(tab) {
+    const viewing = tab === "view";
+    $("upload-view").classList.toggle("hidden", viewing); $("list-view").classList.toggle("hidden", !viewing);
+    $("tab-upload").classList.toggle("active", !viewing); $("tab-view").classList.toggle("active", viewing);
+    $("page-title").textContent = viewing ? "Candidate profiles" : "Add a candidate";
+    if (viewing) renderCandidates();
+    else { $("bulk-toolbar").classList.add("hidden"); $("select-visible").checked = false; }
+  }
+  function updateBulkToolbar() {
+    const toolbar = $("bulk-toolbar");
+    const viewing = !$("list-view").classList.contains("hidden");
+    toolbar.classList.toggle("hidden", !viewing);
+    const visibleIds = state.visibleCandidates.map((candidate) => candidate.id);
+    const selectedVisible = visibleIds.filter((id) => state.selectedIds.has(id)).length;
+    $("selection-count").textContent = `${state.selectedIds.size} selected`;
+    const selectAll = $("select-visible");
+    selectAll.checked = visibleIds.length > 0 && selectedVisible === visibleIds.length;
+    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visibleIds.length;
+    selectAll.disabled = visibleIds.length === 0;
+    $("apply-bulk-status").disabled = state.selectedIds.size === 0;
+    $("clear-selection").disabled = state.selectedIds.size === 0;
+    $("export-csv").disabled = state.visibleCandidates.length === 0;
+  }
+  function exportCsv() {
+    const columns = [
+      ["Name", "full_name"], ["Email", "email"], ["Phone", "phone"], ["Job role", "role"],
+      ["Current location", "current_location"], ["Preferred location", "preferred_location"],
+      ["Experience", "experience"], ["Notice period", "notice_period"], ["Current salary", "current_salary"],
+      ["Expected salary", "expected_salary"], ["Education", "education"], ["Skills", "skills"],
+      ["Status", "status"], ["Profile date", "profile_date"], ["Remarks", "remarks"], ["Feedback", "feedback"],
+      ["Resume file", "file_name"],
+    ];
+    const escapeCsv = (value) => {
+      const text = String(value ?? "");
+      const safeText = /^[\t\r\n ]*[=+\-@]/.test(text) ? `'${text}` : text;
+      return `"${safeText.replace(/"/g, '""')}"`;
+    };
+    const csv = [columns.map(([label]) => escapeCsv(label)).join(","), ...state.visibleCandidates.map((candidate) => columns.map(([, key]) => escapeCsv(candidate[key])).join(","))].join("\r\n");
+    const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+    const anchor = document.createElement("a"); anchor.href = url; anchor.download = "smarthire-candidates.csv"; document.body.append(anchor); anchor.click(); anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Exported ${state.visibleCandidates.length} candidate${state.visibleCandidates.length === 1 ? "" : "s"}.`);
+  }
+  async function applyBulkStatus() {
+    const candidateIds = [...state.selectedIds];
+    if (!candidateIds.length) return;
+    try {
+      const result = await api("/api/resumes/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ candidate_ids: candidateIds, status: $("bulk-status").value }) });
+      state.selectedIds.clear(); await refreshCandidates(); toast(`Updated ${result.updated} candidate${result.updated === 1 ? "" : "s"}.`);
+    } catch (error) { toast(error.message, true); }
+  }
+  async function openSettings() {
+    $("account-menu").classList.add("hidden");
+    $("account-menu-trigger").setAttribute("aria-expanded", "false");
+    $("settings-name").value = state.user?.name || "";
+    $("settings-email").value = state.user?.email || "";
+    $("current-password").value = ""; $("new-password").value = "";
+    $("settings-modal").classList.remove("hidden"); syncModalLock();
+  }
+  function closeSettings() {
+    $("settings-modal").classList.add("hidden");
+    syncModalLock();
+  }
+  async function openActivity() {
+    $("account-menu").classList.add("hidden");
+    $("account-menu-trigger").setAttribute("aria-expanded", "false");
+    $("activity-modal").classList.remove("hidden"); $("activity-list").innerHTML = `<p class="activity-empty">Loading activity…</p>`; syncModalLock();
+    try {
+      const records = await api("/api/activity?limit=100");
+      $("activity-list").innerHTML = records.length ? records.map((record) => `<article class="activity-entry"><span class="activity-dot"></span><div><p>${safe(record.summary)}</p><time>${safe(new Date(record.created_at).toLocaleString())}</time></div></article>`).join("") : `<p class="activity-empty">No activity recorded yet.</p>`;
+    } catch (error) { $("activity-list").textContent = error.message; toast(error.message, true); }
+  }
+  function closeActivity() {
+    $("activity-modal").classList.add("hidden");
+    syncModalLock();
+  }
+  async function saveAccountProfile(event) {
+    event.preventDefault();
+    const button = event.submitter; if (button) button.disabled = true;
+    try {
+      const user = await api("/api/account/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ display_name: $("settings-name").value, email: $("settings-email").value }) });
+      persistUser(user); toast("Account profile updated.");
+    } catch (error) { toast(error.message, true); }
+    finally { if (button) button.disabled = false; }
+  }
+  async function saveAccountPassword(event) {
+    event.preventDefault();
+    const button = event.submitter; if (button) button.disabled = true;
+    try {
+      const result = await api("/api/account/password", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ current_password: $("current-password").value, new_password: $("new-password").value }) });
+      state.token = result.access_token; storageSet("smarthire_token", state.token);
+      $("current-password").value = ""; $("new-password").value = "";
+      toast("Password updated. Other sessions have been signed out.");
+    } catch (error) { toast(error.message, true); }
+    finally { if (button) button.disabled = false; }
+  }
+  function setProfileStatus(status) {
+    const label = STATUS_LABEL[status] || STATUS_LABEL.select;
+    $("status").value = STATUS_LABEL[status] ? status : "select";
+    $("status-current-label").textContent = label;
+    $("status-current-dot").className = `status-dot ${$("status").value}`;
+    $("status-options").classList.add("hidden"); $("status-trigger").setAttribute("aria-expanded", "false");
+  }
+  function formatOf(file) {
+    const extension = file.name.toLowerCase().split(".").pop();
+    return ({ pdf: "PDF", jpg: "JPEG", jpeg: "JPEG", png: "PNG", docx: "DOCX" })[extension] || "FILE";
+  }
+  function prettySize(size) { return size < 1024 * 1024 ? `${Math.max(1, Math.round(size / 1024))} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`; }
+  function setFile(file) {
+    if (!file) return;
+    const type = formatOf(file);
+    if (!["PDF", "JPEG", "PNG", "DOCX"].includes(type)) { toast("Choose a PDF, JPEG, PNG, or DOCX file.", true); return; }
+    if (file.size > 20 * 1024 * 1024) { toast("Files must be 20 MB or smaller.", true); return; }
+    if (state.filePreviewUrl) URL.revokeObjectURL(state.filePreviewUrl);
+    state.file = file; const status = $("file-status"); status.classList.add("attached"); status.innerHTML = `<i class="status-dot"></i><span>File attached</span>`;
+    $("attachment-card").classList.remove("hidden"); $("attachment-name").textContent = file.name; $("attachment-meta").textContent = `${type} · ${prettySize(file.size)}`;
+    $("attachment-preview").innerHTML = "";
+    if (["JPEG", "PNG"].includes(type)) { const image = document.createElement("img"); image.alt = "Resume image preview"; state.filePreviewUrl = URL.createObjectURL(file); image.src = state.filePreviewUrl; $("attachment-preview").append(image); }
+    else { $("attachment-preview").innerHTML = `<span class="format-badge">${safe(type)} FILE</span>`; }
+  }
+  function clearFile() {
+    if (state.filePreviewUrl) URL.revokeObjectURL(state.filePreviewUrl);
+    state.filePreviewUrl = null;
+    state.file = null; $("resume-file").value = ""; $("attachment-card").classList.add("hidden");
+    $("file-status").classList.remove("attached"); $("file-status").innerHTML = `<i class="status-dot"></i><span>No file selected</span>`;
+  }
+  function clearForm() {
+    $("candidate-form").reset(); $("profile_date").value = dateToday(); setProfileStatus("select"); $("form-mode").classList.add("hidden");
+    state.editingId = null; state.duplicateId = null; $("duplicate-alert").classList.add("hidden"); clearFile(); $("save-button").lastElementChild.previousElementSibling.textContent = "Save Candidate";
+  }
+  function formData() {
+    const data = new FormData($("candidate-form"));
+    if (state.file) data.set("file", state.file);
+    if (state.editingId && !state.file) data.set("remove_file", $("attachment-card").classList.contains("hidden") && $("candidate-form").dataset.hadFile === "true" ? "true" : "false");
+    return data;
+  }
+  function populateForm(candidate) {
+    clearFile();
+    Object.entries(candidate).forEach(([key, value]) => { const field = $(key); if (field && value != null) field.value = value; });
+    setProfileStatus(candidate.status);
+    $("upload-role").value = ROLES.includes(candidate.role) ? candidate.role : "";
+    $("form-mode").classList.remove("hidden"); $("save-button").querySelector("span").textContent = "Update Candidate";
+    $("candidate-form").dataset.hadFile = candidate.has_file ? "true" : "false";
+    if (candidate.has_file) {
+      $("attachment-card").classList.remove("hidden"); $("attachment-name").textContent = candidate.file_name; $("attachment-meta").textContent = `${candidate.file_type} · ${prettySize(candidate.file_size || 0)}`;
+      $("attachment-preview").innerHTML = `<span class="format-badge">${safe(candidate.file_type)} FILE</span>`; $("file-status").classList.add("attached"); $("file-status").innerHTML = `<i class="status-dot"></i><span>File attached</span>`;
+      if (["JPEG", "PNG"].includes(candidate.file_type)) fileUrl(candidate).then((url) => {
+        if (state.editingId !== candidate.id || state.file) { URL.revokeObjectURL(url); return; }
+        if (state.filePreviewUrl) URL.revokeObjectURL(state.filePreviewUrl);
+        state.filePreviewUrl = url;
+        const image = document.createElement("img"); image.alt = "Attached resume preview"; image.src = url; $("attachment-preview").replaceChildren(image);
+      }).catch((error) => toast(error.message, true));
+    }
+    state.editingId = candidate.id; switchTab("upload"); window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  async function checkDuplicate() {
+    const email = $("email").value.trim();
+    const phone = $("phone").value.trim();
+    if (!email && !phone) return;
+    const query = new URLSearchParams({ email, phone });
+    if (state.editingId) query.set("exclude_id", state.editingId);
+    try {
+      const found = await api(`/api/resumes/duplicate?${query}`);
+      if ($("email").value.trim() !== email || $("phone").value.trim() !== phone) return;
+      state.duplicateId = found?.id || null; $("duplicate-alert").classList.toggle("hidden", !found);
+    } catch (error) { toast(error.message, true); }
+  }
+  async function saveCandidate(event) {
+    event.preventDefault(); const button = $("save-button"); button.disabled = true;
+    try {
+      const endpoint = state.editingId ? `/api/resumes/${encodeURIComponent(state.editingId)}` : "/api/resumes";
+      const candidate = await api(endpoint, { method: state.editingId ? "PUT" : "POST", body: formData() });
+      clearForm(); await refreshCandidates(); toast("Candidate profile saved."); switchTab("view");
+      if (location.hash) history.replaceState(null, "", `${location.pathname}${location.search}`);
+      return candidate;
+    } catch (error) { toast(error.message, true); }
+    finally { button.disabled = false; }
+  }
+  function candidateSummary(candidate) {
+    return `${candidate.full_name} — ${candidate.role}\nExperience: ${candidate.experience} years\nLocation: ${candidate.current_location}${candidate.preferred_location ? ` (preferred: ${candidate.preferred_location})` : ""}\nEducation: ${candidate.education}\nStatus: ${STATUS_LABEL[candidate.status] || "Select"}`;
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      const input = document.createElement("textarea"); input.value = text; input.style.position = "fixed"; input.style.opacity = "0"; document.body.append(input); input.select();
+      const copied = document.execCommand("copy"); input.remove(); if (!copied) throw new Error("Clipboard access is unavailable.");
+    }
+  }
+  async function doCandidateAction(action, id) {
+    const candidate = state.candidates.find((item) => item.id === id); if (!candidate) return;
+    state.menuId = null; renderCandidates();
+    if (action === "edit") { populateForm(candidate); return; }
+    if (action === "download") { await downloadResume(candidate); return; }
+    const summary = candidateSummary(candidate); const link = `${location.origin}${location.pathname}#profile=${encodeURIComponent(candidate.id)}`;
+    if (action === "whatsapp") window.open(`https://wa.me/?text=${encodeURIComponent(`${summary}\n\n${link}`)}`, "_blank", "noopener,noreferrer");
+    if (action === "telegram") window.open(`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(summary)}`, "_blank", "noopener,noreferrer");
+    if (action === "copy") { try { await copyText(link); toast("Profile link copied."); } catch (error) { toast(error.message, true); } }
+  }
+  async function fileUrl(candidate, download = false) {
+    const headers = new Headers();
+    if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+    const response = await fetch(`/api/resumes/${encodeURIComponent(candidate.id)}/file${download ? "?download=true" : ""}`, { headers });
+    if (response.status === 401 && state.token) { logout(false); throw new Error("Your session expired. Please sign in again."); }
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(payload?.detail || "Unable to load the resume file.");
+    }
+    return URL.createObjectURL(await response.blob());
+  }
+  async function downloadResume(candidate) {
+    if (!candidate.has_file) { toast("No resume file is attached.", true); return; }
+    try { const url = await fileUrl(candidate, true); const anchor = document.createElement("a"); anchor.href = url; anchor.rel = "noopener"; anchor.download = candidate.file_name || "resume"; document.body.append(anchor); anchor.click(); anchor.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    catch (error) { toast(error.message, true); }
+  }
+  function summarySheet(candidate) {
+    const skills = String(candidate.skills || "").split(",").map((skill) => skill.trim()).filter(Boolean);
+    return `<article class="summary-sheet"><p class="eyebrow">CANDIDATE PROFILE</p><h1>${safe(candidate.full_name)}</h1><span class="summary-role">${safe(candidate.role)}</span>
+      <div class="summary-meta"><span><strong>Email</strong><br>${safe(candidate.email)}</span><span><strong>Phone</strong><br>${safe(candidate.phone)}</span><span><strong>Current location</strong><br>${safe(candidate.current_location)}</span><span><strong>Preferred location</strong><br>${safe(candidate.preferred_location || "—")}</span><span><strong>Experience</strong><br>${safe(candidate.experience)} years</span><span><strong>Profile status</strong><br>${safe(STATUS_LABEL[candidate.status])}</span><span><strong>Current salary</strong><br>${safe(candidate.current_salary || "—")}</span><span><strong>Expected salary</strong><br>${safe(candidate.expected_salary || "—")}</span><span><strong>Notice period</strong><br>${safe(candidate.notice_period || "—")}</span><span><strong>Profile date</strong><br>${safe(formatDate(candidate.profile_date))}</span></div>
+      <h2>Education</h2><p>${safe(candidate.education)}</p>${skills.length ? `<h2>Skills</h2><p>${skills.map(safe).join(" · ")}</p>` : ""}${candidate.remarks ? `<h2>Remarks</h2><p>${safe(candidate.remarks)}</p>` : ""}${candidate.feedback ? `<h2>Feedback</h2><p>${safe(candidate.feedback)}</p>` : ""}</article>`;
+  }
+  async function openResume(candidate) {
+    state.modalCandidate = candidate; $("modal-title").textContent = candidate.full_name; $("modal-filename").textContent = candidate.file_name || "Candidate profile summary";
+    $("modal-format").textContent = candidate.file_type || "MANUAL"; $("modal-download").classList.toggle("hidden", !candidate.has_file);
+    $("resume-content").innerHTML = `<div class="loading-indicator">Loading resume…</div>`; $("resume-modal").classList.remove("hidden"); syncModalLock();
+    try {
+      if (candidate.has_file && ["JPEG", "PNG", "PDF"].includes(candidate.file_type)) {
+        if (state.modalObjectUrl) URL.revokeObjectURL(state.modalObjectUrl);
+        const url = await fileUrl(candidate);
+        if (state.modalCandidate?.id !== candidate.id) { URL.revokeObjectURL(url); return; }
+        state.modalObjectUrl = url;
+        if (["JPEG", "PNG"].includes(candidate.file_type)) $("resume-content").innerHTML = `<img src="${safe(url)}" alt="${safe(candidate.full_name)} resume">`;
+        else $("resume-content").innerHTML = `<iframe title="${safe(candidate.full_name)} PDF resume" src="${safe(url)}#toolbar=0"></iframe>`;
+      }
+      else $("resume-content").innerHTML = summarySheet(candidate);
+    } catch (error) { $("resume-content").textContent = error.message; toast(error.message, true); }
+  }
+  function closeModal() {
+    $("resume-modal").classList.add("hidden"); $("resume-content").replaceChildren(); syncModalLock();
+    if (state.modalObjectUrl) URL.revokeObjectURL(state.modalObjectUrl);
+    state.modalObjectUrl = null; state.modalCandidate = null;
+  }
+  function previewLocalFile() {
+    if (!state.file) {
+      const candidate = state.candidates.find((item) => item.id === state.editingId);
+      if (candidate?.has_file) openResume(candidate);
+      return;
+    }
+    const candidate = { id: "local-preview", full_name: $("full_name").value || "Attached resume", file_name: state.file.name, file_type: formatOf(state.file), has_file: true };
+    $("modal-title").textContent = candidate.full_name; $("modal-filename").textContent = candidate.file_name; $("modal-format").textContent = candidate.file_type; $("modal-download").classList.add("hidden");
+    if (state.modalObjectUrl) URL.revokeObjectURL(state.modalObjectUrl);
+    const url = URL.createObjectURL(state.file); state.modalObjectUrl = url;
+    if (["JPEG", "PNG"].includes(candidate.file_type)) $("resume-content").innerHTML = `<img src="${safe(url)}" alt="Resume preview">`;
+    else if (candidate.file_type === "PDF") $("resume-content").innerHTML = `<iframe title="PDF resume preview" src="${safe(url)}#toolbar=0"></iframe>`;
+    else { $("resume-content").innerHTML = `<div class="summary-sheet"><h1>${safe(state.file.name)}</h1><p>DOCX attachment · ${safe(prettySize(state.file.size))}</p><p>The original document is attached for download. Candidate details are entered manually.</p></div>`; }
+    $("resume-modal").classList.remove("hidden"); syncModalLock();
+  }
+  function setDateMode(mode) {
+    state.dateMode = mode;
+    document.querySelectorAll("[data-date-mode]").forEach((button) => button.classList.toggle("selected", button.dataset.dateMode === mode));
+    $("date-filter").classList.toggle("hidden", mode !== "date"); $("month-filter").classList.toggle("hidden", mode !== "month"); renderCandidates();
+  }
+  function debounce(fn, delay = 230) {
+    let timer; return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), delay); };
+  }
+  function wireEvents() {
+    $("login-form").addEventListener("submit", async (event) => { event.preventDefault(); $("login-error").classList.add("hidden"); const button = event.submitter; if (button) button.disabled = true; try { await login($("login-email").value, $("login-password").value); } catch (error) { $("login-error").textContent = error.message; $("login-error").classList.remove("hidden"); } finally { if (button) button.disabled = false; } });
+    $("account-menu-trigger").addEventListener("click", () => {
+      const menu = $("account-menu"); const open = menu.classList.contains("hidden");
+      menu.classList.toggle("hidden", !open); $("account-menu-trigger").setAttribute("aria-expanded", String(open));
+    });
+    $("account-menu").addEventListener("click", (event) => {
+      const action = event.target.closest("[data-account-action]")?.dataset.accountAction;
+      if (action === "settings") openSettings();
+      if (action === "activity") openActivity();
+      if (action === "logout") { $("account-menu").classList.add("hidden"); logout(); }
+    });
+    $("profile-settings-form").addEventListener("submit", saveAccountProfile);
+    $("password-settings-form").addEventListener("submit", saveAccountPassword);
+    $("settings-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-settings]")) closeSettings(); });
+    $("activity-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-activity]")) closeActivity(); });
+    $("select-visible").addEventListener("change", (event) => {
+      state.visibleCandidates.forEach((candidate) => event.target.checked ? state.selectedIds.add(candidate.id) : state.selectedIds.delete(candidate.id));
+      renderCandidates();
+    });
+    $("candidate-grid").addEventListener("change", (event) => {
+      const checkbox = event.target.closest("[data-select-candidate]");
+      if (!checkbox) return;
+      if (checkbox.checked) state.selectedIds.add(checkbox.dataset.selectCandidate);
+      else state.selectedIds.delete(checkbox.dataset.selectCandidate);
+      updateBulkToolbar();
+    });
+    $("apply-bulk-status").addEventListener("click", applyBulkStatus);
+    $("clear-selection").addEventListener("click", () => { state.selectedIds.clear(); renderCandidates(); });
+    $("export-csv").addEventListener("click", exportCsv);
+    $("tab-upload").addEventListener("click", () => switchTab("upload")); $("tab-view").addEventListener("click", () => switchTab("view"));
+    $("upload-role").addEventListener("change", (event) => { if (event.target.value) $("role").value = event.target.value; });
+    $("role").addEventListener("change", (event) => { if (event.target.value) $("upload-role").value = ROLES.includes(event.target.value) ? event.target.value : ""; });
+    $("browse-button").addEventListener("click", (event) => { event.stopPropagation(); $("resume-file").click(); });
+    $("dropzone").addEventListener("click", (event) => { if (event.target.id !== "browse-button") $("resume-file").click(); });
+    $("dropzone").addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); $("resume-file").click(); } });
+    $("resume-file").addEventListener("change", (event) => setFile(event.target.files[0]));
+    $("dropzone").addEventListener("dragover", (event) => { event.preventDefault(); $("dropzone").classList.add("dragover"); });
+    $("dropzone").addEventListener("dragleave", () => $("dropzone").classList.remove("dragover"));
+    $("dropzone").addEventListener("drop", (event) => { event.preventDefault(); $("dropzone").classList.remove("dragover"); setFile(event.dataTransfer.files[0]); });
+    $("remove-file-button").addEventListener("click", () => { clearFile(); if (state.editingId) $("candidate-form").dataset.hadFile = "true"; });
+    $("preview-file-button").addEventListener("click", previewLocalFile); $("clear-button").addEventListener("click", clearForm);
+    $("status-trigger").addEventListener("click", () => {
+      const options = $("status-options"); const open = options.classList.contains("hidden");
+      options.classList.toggle("hidden", !open); $("status-trigger").setAttribute("aria-expanded", String(open));
+    });
+    $("status-options").addEventListener("click", (event) => {
+      const option = event.target.closest("[data-profile-status]");
+      if (option) setProfileStatus(option.dataset.profileStatus);
+    });
+    $("candidate-form").addEventListener("submit", saveCandidate);
+    $("email").addEventListener("blur", checkDuplicate); $("phone").addEventListener("blur", checkDuplicate);
+    $("email").addEventListener("input", () => $("duplicate-alert").classList.add("hidden")); $("phone").addEventListener("input", () => $("duplicate-alert").classList.add("hidden"));
+    $("update-existing-button").addEventListener("click", () => { const candidate = state.candidates.find((item) => item.id === state.duplicateId); if (candidate) populateForm(candidate); });
+    const updateFilters = debounce(renderCandidates);
+    ["search-filter", "location-filter", "role-filter", "experience-filter", "date-filter", "month-filter"].forEach((id) => $(id).addEventListener(id === "search-filter" ? "input" : "change", updateFilters));
+    document.querySelectorAll("[data-date-mode]").forEach((button) => button.addEventListener("click", () => setDateMode(button.dataset.dateMode)));
+    document.querySelectorAll("[data-status-filter]").forEach((button) => button.addEventListener("click", () => { state.filterStatus = button.dataset.statusFilter; document.querySelectorAll("[data-status-filter]").forEach((pill) => pill.classList.toggle("active", pill === button)); renderCandidates(); }));
+    $("reset-filters").addEventListener("click", () => { $("search-filter").value = ""; $("location-filter").value = ""; $("role-filter").value = ""; $("experience-filter").value = ""; $("date-filter").value = ""; $("month-filter").value = ""; state.filterStatus = ""; document.querySelectorAll("[data-status-filter]").forEach((pill) => pill.classList.toggle("active", pill.dataset.statusFilter === "")); setDateMode("all"); renderCandidates(); });
+    $("empty-upload-button").addEventListener("click", () => switchTab("upload"));
+    $("candidate-grid").addEventListener("click", async (event) => {
+      const menu = event.target.closest("[data-menu]"); const view = event.target.closest("[data-view]"); const action = event.target.closest("[data-action]");
+      if (menu) { state.menuId = state.menuId === menu.dataset.menu ? null : menu.dataset.menu; renderCandidates(); return; }
+      if (view) { const candidate = state.candidates.find((item) => item.id === view.dataset.view); if (candidate) await openResume(candidate); return; }
+      if (action) await doCandidateAction(action.dataset.action, action.dataset.id);
+    });
+    $("modal-download").addEventListener("click", () => { if (state.modalCandidate) downloadResume(state.modalCandidate); });
+    $("resume-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-modal]")) closeModal(); });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeModal(); closeSettings(); closeActivity(); state.menuId = null; renderCandidates(); } });
+    document.addEventListener("click", (event) => {
+      if (!event.target.closest(".candidate-actions") && state.menuId) { state.menuId = null; renderCandidates(); }
+      if (!event.target.closest(".status-picker")) { $("status-options").classList.add("hidden"); $("status-trigger").setAttribute("aria-expanded", "false"); }
+      if (!event.target.closest(".user-controls")) { $("account-menu").classList.add("hidden"); $("account-menu-trigger").setAttribute("aria-expanded", "false"); }
+    });
+  }
+  async function init() {
+    populateRoleSelects(); $("profile_date").value = dateToday(); wireEvents();
+    const token = storageGet("smarthire_token");
+    if (!token) { showLogin(); return; }
+    state.token = token;
+    try { showApp(); const user = await api("/api/account/profile"); persistUser(user); await refreshCandidates(); }
+    catch { logout(false); }
+  }
+  init();
+})();

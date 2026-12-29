@@ -1,0 +1,262 @@
+import asyncio
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+from fastapi import HTTPException, UploadFile
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app import main
+from app.main import Base, _read_attachment, _upload_path, _validate_profile
+
+
+class ProfileValidationTests(unittest.TestCase):
+    def test_accepts_valid_profile_and_parses_date(self):
+        parsed = _validate_profile(
+            "Taylor Candidate", "taylor@example.com", "+1 555 111 2222",
+            "Data Analyst", "Austin", 2.5, "B.S. Mathematics", "select", "2026-12-27",
+        )
+        self.assertEqual(parsed.isoformat(), "2026-12-27")
+
+    def test_rejects_unknown_status(self):
+        with self.assertRaises(HTTPException) as caught:
+            _validate_profile(
+                "Taylor Candidate", "taylor@example.com", "5551112222",
+                "Data Analyst", "Austin", 2.5, "B.S. Mathematics", "green", "2026-12-27",
+            )
+        self.assertEqual(caught.exception.status_code, 422)
+
+    def test_attachment_checks_file_signature(self):
+        valid = UploadFile(filename="resume.pdf", file=io.BytesIO(b"%PDF-1.7 resume"))
+        result = asyncio.run(_read_attachment(valid))
+        self.assertEqual(result[2], "PDF")
+        self.assertEqual(result[3], "application/pdf")
+        invalid = UploadFile(filename="resume.pdf", file=io.BytesIO(b"not a PDF"))
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(_read_attachment(invalid))
+        self.assertEqual(caught.exception.status_code, 415)
+
+    def test_attachment_enforces_upload_size_before_saving(self):
+        previous_limit = main.MAX_UPLOAD_BYTES
+        main.MAX_UPLOAD_BYTES = 4
+        try:
+            oversized = UploadFile(filename="resume.pdf", file=io.BytesIO(b"%PDF-1.7"))
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(_read_attachment(oversized))
+            self.assertEqual(caught.exception.status_code, 413)
+        finally:
+            main.MAX_UPLOAD_BYTES = previous_limit
+
+    def test_upload_path_rejects_traversal(self):
+        with self.assertRaises(HTTPException):
+            _upload_path("../outside.pdf")
+
+
+class ApiWorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        main.HR_PASSWORD = "test-password"
+        main.HR_DISPLAY_NAME = "Test HR"
+        main.JWT_SECRET = "0123456789abcdef0123456789abcdef"
+        cls.upload_directory = tempfile.TemporaryDirectory()
+        main.UPLOAD_DIR = (Path(cls.upload_directory.name) / "uploads").resolve()
+        cls.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        cls.sessions = sessionmaker(bind=cls.engine, expire_on_commit=False)
+        main.SessionLocal = cls.sessions
+
+        def override_get_db():
+            with cls.sessions() as db:
+                yield db
+
+        main.app.dependency_overrides[main.get_db] = override_get_db
+        Base.metadata.create_all(cls.engine)
+        cls.client = TestClient(main.app)
+        cls.client.__enter__()
+        if not main.UPLOAD_DIR.is_dir():
+            raise AssertionError("The upload directory was not created during startup.")
+        login = cls.client.post("/api/auth/login", json={"email": main.HR_EMAIL, "password": main.HR_PASSWORD})
+        if login.status_code != 200:
+            raise AssertionError(login.text)
+        cls.token = login.json()["access_token"]
+        cls.account_id = login.json()["id"]
+
+    def setUp(self):
+        Base.metadata.drop_all(self.engine)
+        Base.metadata.create_all(self.engine)
+        with self.sessions() as db:
+            db.add(main.HRAccount(
+                id=self.account_id, display_name=main.HR_DISPLAY_NAME, email=main.HR_EMAIL,
+                password_hash=main._hash_password(main.HR_PASSWORD), token_version=0,
+            ))
+            db.commit()
+        for path in main.UPLOAD_DIR.iterdir():
+            path.unlink()
+
+    @classmethod
+    def upload_directory_path(cls):
+        return main.UPLOAD_DIR
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.__exit__(None, None, None)
+        main.app.dependency_overrides.clear()
+        Base.metadata.drop_all(cls.engine)
+        cls.engine.dispose()
+        cls.upload_directory.cleanup()
+
+    def _fields(self, **overrides):
+        fields = {
+            "full_name": "Taylor Candidate", "email": "Taylor@example.com", "phone": "+1 555 111 2222",
+            "role": "Data Analyst", "current_location": "Austin", "preferred_location": "Remote",
+            "experience": "2.5", "education": "B.S. Mathematics", "skills": "Python, SQL",
+            "status": "select", "profile_date": "2026-12-27",
+        }
+        fields.update(overrides)
+        return fields
+
+    def test_candidate_create_filter_and_update(self):
+        headers = {"Authorization": f"Bearer {self.token}"}
+        fields = self._fields()
+        created = self.client.post("/api/resumes", data=fields, headers=headers)
+        self.assertEqual(created.status_code, 200, created.text)
+        candidate = created.json()
+        self.assertEqual(candidate["email"], "taylor@example.com")
+        self.assertFalse(candidate["has_file"])
+        self.assertEqual(candidate["skills"], "Python, SQL")
+
+        filtered = self.client.get("/api/resumes?q=python&month=2026-12", headers=headers)
+        self.assertEqual([row["id"] for row in filtered.json()], [candidate["id"]])
+        filtered_by_date = self.client.get("/api/resumes?date=2026-12-27", headers=headers)
+        self.assertEqual([row["id"] for row in filtered_by_date.json()], [candidate["id"]])
+        self.assertEqual(len(self.client.get("/api/resumes?status=select", headers=headers).json()), 1)
+
+        fields["status"] = "hold"
+        updated = self.client.put(f"/api/resumes/{candidate['id']}", data=fields, headers=headers)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["status"], "hold")
+        self.assertEqual(self.client.get("/api/resumes?status=select", headers=headers).json(), [])
+        self.assertEqual(len(self.client.get("/api/resumes?status=hold", headers=headers).json()), 1)
+
+    def test_authenticated_file_preview_download_replacement_and_removal(self):
+        headers = {"Authorization": f"Bearer {self.token}"}
+        fields = self._fields()
+        created = self.client.post(
+            "/api/resumes",
+            data=fields,
+            files={"file": ("candidate.pdf", b"%PDF-1.7 test resume", "application/pdf")},
+            headers=headers,
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        candidate = created.json()
+        self.assertTrue(candidate["has_file"])
+        self.assertEqual(candidate["file_name"], "candidate.pdf")
+        self.assertEqual(candidate["file_mime"], "application/pdf")
+        self.assertEqual(candidate["file_size"], len(b"%PDF-1.7 test resume"))
+        with self.sessions() as db:
+            stored_path = self.upload_directory_path() / db.get(main.Candidate, candidate["id"]).file_path
+        self.assertTrue(stored_path.is_file())
+        self.assertEqual(stored_path.suffix, ".pdf")
+
+        inline = self.client.get(f"/api/resumes/{candidate['id']}/file", headers=headers)
+        self.assertEqual(inline.status_code, 200)
+        self.assertEqual(inline.content, b"%PDF-1.7 test resume")
+        self.assertTrue(inline.headers["content-disposition"].startswith("inline;"))
+        self.assertEqual(inline.headers["content-type"], "application/pdf")
+        download = self.client.get(f"/api/resumes/{candidate['id']}/file?download=true", headers=headers)
+        self.assertEqual(download.status_code, 200)
+        self.assertTrue(download.headers["content-disposition"].startswith("attachment;"))
+        self.assertEqual(
+            self.client.get(f"/api/resumes/{candidate['id']}/file").status_code,
+            401,
+        )
+        stored_name = stored_path.name
+        self.assertEqual(self.client.get(f"/uploads/{stored_name}").status_code, 404)
+
+        replacement = self.client.put(
+            f"/api/resumes/{candidate['id']}",
+            data=fields,
+            files={"file": ("replacement.jpg", b"\xff\xd8\xffreplacement", "image/jpeg")},
+            headers=headers,
+        )
+        self.assertEqual(replacement.status_code, 200, replacement.text)
+        with self.sessions() as db:
+            replacement_path = self.upload_directory_path() / db.get(main.Candidate, candidate["id"]).file_path
+        self.assertTrue(replacement_path.is_file())
+        self.assertFalse(stored_path.exists())
+
+        removed = self.client.put(
+            f"/api/resumes/{candidate['id']}",
+            data={**fields, "remove_file": "true"},
+            headers=headers,
+        )
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertFalse(removed.json()["has_file"])
+        self.assertFalse(replacement_path.exists())
+
+    def test_resume_api_requires_authentication(self):
+        response = self.client.get("/api/resumes")
+        self.assertEqual(response.status_code, 401)
+
+    def test_duplicate_lookup_normalizes_email_and_phone(self):
+        headers = {"Authorization": f"Bearer {self.token}"}
+        created = self.client.post("/api/resumes", data=self._fields(), headers=headers)
+        self.assertEqual(created.status_code, 200)
+        candidate = created.json()
+
+        by_email = self.client.get("/api/resumes/duplicate?email=TAYLOR%40EXAMPLE.COM", headers=headers)
+        self.assertEqual(by_email.json()["id"], candidate["id"])
+        by_phone = self.client.get("/api/resumes/duplicate?phone=555-111-2222", headers=headers)
+        self.assertEqual(by_phone.json()["id"], candidate["id"])
+        excluded = self.client.get(f"/api/resumes/duplicate?email=taylor%40example.com&exclude_id={candidate['id']}", headers=headers)
+        self.assertIsNone(excluded.json())
+
+    def test_account_settings_activity_and_bulk_status(self):
+        headers = {"Authorization": f"Bearer {self.token}"}
+        first = self.client.post("/api/resumes", data=self._fields(), headers=headers)
+        second = self.client.post("/api/resumes", data=self._fields(email="second@example.com", phone="5552223333"), headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(second.status_code, 200, second.text)
+        updated = self.client.post("/api/resumes/bulk-status", json={
+            "candidate_ids": [first.json()["id"], second.json()["id"]], "status": "hold",
+        }, headers=headers)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["updated"], 2)
+        self.assertEqual(len(self.client.get("/api/resumes?status=hold", headers=headers).json()), 2)
+
+        profile = self.client.put("/api/account/profile", json={
+            "display_name": "Recruiting Lead", "email": "lead@example.com",
+        }, headers=headers)
+        self.assertEqual(profile.status_code, 200, profile.text)
+        self.assertEqual(profile.json()["name"], "Recruiting Lead")
+        self.assertEqual(self.client.post("/api/auth/login", json={
+            "email": "lead@example.com", "password": main.HR_PASSWORD,
+        }).status_code, 200)
+
+        rejected_password = self.client.put("/api/account/password", json={
+            "current_password": "incorrect-password", "new_password": "another-long-test-password",
+        }, headers=headers)
+        self.assertEqual(rejected_password.status_code, 401)
+        self.assertEqual(self.client.get("/api/resumes", headers=headers).status_code, 200)
+        password = self.client.put("/api/account/password", json={
+            "current_password": main.HR_PASSWORD, "new_password": "a-new-long-test-password",
+        }, headers=headers)
+        self.assertEqual(password.status_code, 200, password.text)
+        self.assertEqual(self.client.get("/api/resumes", headers=headers).status_code, 401)
+        rotated_headers = {"Authorization": f"Bearer {password.json()['access_token']}"}
+        history = self.client.get("/api/activity", headers=rotated_headers)
+        self.assertEqual(history.status_code, 200, history.text)
+        summaries = [entry["summary"] for entry in history.json()]
+        self.assertTrue(any("Changed status to hold" in summary for summary in summaries))
+        self.assertIn("Updated HR account profile.", summaries)
+        self.assertIn("Changed HR account password.", summaries)
+        self.assertEqual(self.client.post("/api/auth/login", json={
+            "email": "lead@example.com", "password": "a-new-long-test-password",
+        }).status_code, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
