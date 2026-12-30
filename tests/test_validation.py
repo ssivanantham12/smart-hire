@@ -17,7 +17,7 @@ from app.main import Base, _read_attachment, _upload_path, _validate_profile
 class ProfileValidationTests(unittest.TestCase):
     def test_accepts_valid_profile_and_parses_date(self):
         parsed = _validate_profile(
-            "Taylor Candidate", "taylor@example.com", "+1 555 111 2222",
+            "Taylor Candidate", "taylor@example.com", "5551112222",
             "Data Analyst", "Austin", 2.5, "B.S. Mathematics", "select", "2026-12-27",
         )
         self.assertEqual(parsed.isoformat(), "2026-12-27")
@@ -29,6 +29,17 @@ class ProfileValidationTests(unittest.TestCase):
                 "Data Analyst", "Austin", 2.5, "B.S. Mathematics", "green", "2026-12-27",
             )
         self.assertEqual(caught.exception.status_code, 422)
+
+    def test_rejects_phone_numbers_that_are_not_exactly_10_digits(self):
+        for phone in ("555111222", "55511122220", "555-111-222"):
+            with self.subTest(phone=phone):
+                with self.assertRaises(HTTPException) as caught:
+                    _validate_profile(
+                        "Taylor Candidate", "taylor@example.com", phone,
+                        "Data Analyst", "Austin", 2.5, "B.S. Mathematics", "select", "2026-12-27",
+                    )
+                self.assertEqual(caught.exception.status_code, 422)
+                self.assertIn("exactly 10 digits", caught.exception.detail)
 
     def test_attachment_checks_file_signature(self):
         valid = UploadFile(filename="resume.pdf", file=io.BytesIO(b"%PDF-1.7 resume"))
@@ -110,8 +121,9 @@ class ApiWorkflowTests(unittest.TestCase):
 
     def _fields(self, **overrides):
         fields = {
-            "full_name": "Taylor Candidate", "email": "Taylor@example.com", "phone": "+1 555 111 2222",
+            "full_name": "Taylor Candidate", "email": "Taylor@example.com", "phone": "5551112222",
             "role": "Data Analyst", "current_location": "Austin", "preferred_location": "Remote",
+            "preferred_location_2": "Coimbatore", "preferred_location_3": "Chennai",
             "experience": "2.5", "education": "B.S. Mathematics", "skills": "Python, SQL",
             "status": "select", "profile_date": "2026-12-27",
         }
@@ -127,9 +139,16 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertEqual(candidate["email"], "taylor@example.com")
         self.assertFalse(candidate["has_file"])
         self.assertEqual(candidate["skills"], "Python, SQL")
+        self.assertEqual(candidate["preferred_location_2"], "Coimbatore")
+        self.assertEqual(candidate["preferred_location_3"], "Chennai")
 
         filtered = self.client.get("/api/resumes?q=python&month=2026-12", headers=headers)
         self.assertEqual([row["id"] for row in filtered.json()], [candidate["id"]])
+        self.assertEqual([row["id"] for row in self.client.get("/api/resumes?q=coimbatore", headers=headers).json()], [candidate["id"]])
+        preferred_filtered = self.client.get("/api/resumes?preferred_location=Chennai", headers=headers)
+        self.assertEqual([row["id"] for row in preferred_filtered.json()], [candidate["id"]])
+        current_filtered = self.client.get("/api/resumes?location=Austin", headers=headers)
+        self.assertEqual([row["id"] for row in current_filtered.json()], [candidate["id"]])
         filtered_by_date = self.client.get("/api/resumes?date=2026-12-27", headers=headers)
         self.assertEqual([row["id"] for row in filtered_by_date.json()], [candidate["id"]])
         self.assertEqual(len(self.client.get("/api/resumes?status=select", headers=headers).json()), 1)
@@ -200,6 +219,38 @@ class ApiWorkflowTests(unittest.TestCase):
     def test_resume_api_requires_authentication(self):
         response = self.client.get("/api/resumes")
         self.assertEqual(response.status_code, 401)
+
+    def test_frontend_assets_are_not_cached(self):
+        page = self.client.get("/")
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.headers["cache-control"], "no-store")
+        self.assertIn("/app.js?v=20261230-2", page.text)
+        script = self.client.get("/app.js?v=20261230-2")
+        self.assertEqual(script.status_code, 200)
+        self.assertEqual(script.headers["cache-control"], "no-store")
+
+    def test_delete_candidate_removes_profile_and_attached_file(self):
+        headers = {"Authorization": f"Bearer {self.token}"}
+        created = self.client.post(
+            "/api/resumes",
+            data=self._fields(),
+            files={"file": ("delete-me.pdf", b"%PDF-1.7 resume to delete", "application/pdf")},
+            headers=headers,
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        candidate = created.json()
+        with self.sessions() as db:
+            file_path = self.upload_directory_path() / db.get(main.Candidate, candidate["id"]).file_path
+        self.assertTrue(file_path.is_file())
+
+        deleted = self.client.delete(f"/api/resumes/{candidate['id']}", headers=headers)
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertTrue(deleted.json()["deleted"])
+        self.assertFalse(file_path.exists())
+        self.assertEqual(self.client.get("/api/resumes", headers=headers).json(), [])
+        self.assertEqual(self.client.delete(f"/api/resumes/{candidate['id']}", headers=headers).status_code, 404)
+        activity = self.client.get("/api/activity", headers=headers).json()
+        self.assertTrue(any("Deleted candidate profile: Taylor Candidate." == entry["summary"] for entry in activity))
 
     def test_duplicate_lookup_normalizes_email_and_phone(self):
         headers = {"Authorization": f"Bearer {self.token}"}

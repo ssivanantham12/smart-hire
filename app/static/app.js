@@ -1,9 +1,23 @@
 (() => {
   "use strict";
-  const ROLES = ["Full Stack Developer", "GenAI Engineer", "Backend Engineer", "Data Analyst", "UI/UX Designer", "DevOps Engineer", "Product Manager", "HR Specialist"];
+  const ROLES = [
+    "Sales Executive",
+    "Senior Sales Executive",
+    "Assistant store manager",
+    "Store Manager",
+    "Cluster Manager",
+    "Executive IT",
+    "HR Executive",
+    "Marketing Executive",
+    "CRM Executive",
+    "Inside Sales Executive",
+    "Graphic Designer",
+    "Merchandiser",
+    "CRM Head"
+  ];
   const STATUS_LABEL = { select: "Select", hold: "Hold", reject: "Reject", future: "Consider in Future" };
   const FILE_TYPES = ["PDF", "JPEG", "PNG", "DOCX", "MANUAL"];
-  const state = { token: null, user: null, candidates: [], visibleCandidates: [], selectedIds: new Set(), file: null, filePreviewUrl: null, modalObjectUrl: null, editingId: null, duplicateId: null, modalCandidate: null, filterStatus: "", dateMode: "all", menuId: null };
+  const state = { token: null, user: null, candidates: [], visibleCandidates: [], file: null, filePreviewUrl: null, modalObjectUrl: null, editingId: null, duplicateId: null, modalCandidate: null, pendingDeleteId: null, filterStatus: "", dateMode: "all", menuId: null };
   const $ = (id) => document.getElementById(id);
   const safe = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
   const dateToday = () => new Date().toLocaleDateString("en-CA");
@@ -13,6 +27,34 @@
   function toast(message, error = false) {
     const node = document.createElement("div"); node.className = `toast${error ? " error" : ""}`; node.textContent = message;
     $("toast-region").append(node); window.setTimeout(() => node.remove(), 3200);
+  }
+  function openDeleteConfirmation(candidate) {
+    state.pendingDeleteId = candidate.id;
+    $("delete-candidate-name").textContent = candidate.full_name;
+    $("delete-confirm-modal").classList.remove("hidden");
+    syncModalLock();
+  }
+  function closeDeleteConfirmation() {
+    $("delete-confirm-modal").classList.add("hidden");
+    state.pendingDeleteId = null;
+    syncModalLock();
+  }
+  async function deleteCandidate() {
+    const candidateId = state.pendingDeleteId;
+    const candidate = state.candidates.find((item) => item.id === candidateId);
+    if (!candidateId || !candidate) return;
+    const button = $("confirm-delete");
+    button.disabled = true;
+    try {
+      await api(`/api/resumes/${encodeURIComponent(candidateId)}`, { method: "DELETE" });
+      closeDeleteConfirmation();
+      await refreshCandidates();
+      toast(`Deleted ${candidate.full_name}'s profile.`);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
   }
   async function api(path, options = {}) {
     const headers = new Headers(options.headers || {});
@@ -47,7 +89,7 @@
     persistUser({ name: result.name, email: result.email }); showApp(); await refreshCandidates(); toast(`Welcome, ${result.name}.`);
   }
   function logout(notify = true) {
-    state.token = null; state.user = null; state.candidates = []; state.visibleCandidates = []; state.selectedIds.clear();
+    state.token = null; state.user = null; state.candidates = []; state.visibleCandidates = [];
     if (state.filePreviewUrl) URL.revokeObjectURL(state.filePreviewUrl);
     if (state.modalObjectUrl) URL.revokeObjectURL(state.modalObjectUrl);
     state.filePreviewUrl = null; state.modalObjectUrl = null; state.modalCandidate = null;
@@ -64,13 +106,21 @@
     if (values.includes(selected)) select.value = selected;
   }
   function populateRoleSelects() {
-    ["upload-role", "role"].forEach((id) => { const select = $(id); const selected = select.value; select.replaceChildren(new Option(id === "role" ? "Select a role" : "Select a role", ""), ...ROLES.map((role) => new Option(role, role))); if (ROLES.includes(selected)) select.value = selected; });
+    const select = $("role");
+    const selected = select.value;
+    select.replaceChildren(new Option("Select a role", ""), ...ROLES.map((role) => new Option(role, role)));
+    if (ROLES.includes(selected)) select.value = selected;
   }
   function stats() {
     const count = state.candidates.length; const selected = state.candidates.filter((candidate) => candidate.status === "select").length;
-    const hold = state.candidates.filter((candidate) => ["hold", "future"].includes(candidate.status)).length;
-    const avg = count ? (state.candidates.reduce((sum, candidate) => sum + Number(candidate.experience || 0), 0) / count).toFixed(1).replace(/\.0$/, "") : "0";
-    $("kpi-total").textContent = count; $("kpi-select").textContent = selected; $("kpi-hold").textContent = hold; $("kpi-experience").textContent = avg; $("nav-count").textContent = count;
+    const hold = state.candidates.filter((candidate) => candidate.status === "hold").length;
+    const rejected = state.candidates.filter((candidate) => candidate.status === "reject").length;
+    const future = state.candidates.filter((candidate) => candidate.status === "future").length;
+    $("kpi-total").textContent = count;
+    $("kpi-select").textContent = selected;
+    $("kpi-hold").textContent = hold;
+    $("kpi-reject").textContent = rejected;
+    $("kpi-future").textContent = future;
   }
   async function refreshCandidates() {
     state.candidates = await api("/api/resumes"); stats(); refreshFilterOptions(); renderCandidates();
@@ -78,12 +128,18 @@
     if (hash) { const candidate = state.candidates.find((item) => item.id === hash[1]); if (candidate) { switchTab("view"); await openResume(candidate); } }
   }
   function refreshFilterOptions() {
-    optionsFor($("location-filter"), state.candidates.map((candidate) => candidate.current_location), "All locations");
-    optionsFor($("role-filter"), state.candidates.map((candidate) => candidate.role), "All job roles");
+    optionsFor($("location-filter"), state.candidates.map((candidate) => candidate.current_location), "Current location");
+    optionsFor($("preferred-location-filter"), state.candidates.flatMap((candidate) => [
+      candidate.preferred_location,
+      candidate.preferred_location_2,
+      candidate.preferred_location_3,
+    ]), "Preferred location");
+    optionsFor($("role-filter"), [], "All job roles", true);
   }
   function filterQuery() {
     const params = new URLSearchParams(); const q = $("search-filter").value.trim();
     if (q) params.set("q", q); if ($("location-filter").value) params.set("location", $("location-filter").value);
+    if ($("preferred-location-filter").value) params.set("preferred_location", $("preferred-location-filter").value);
     if ($("role-filter").value) params.set("role", $("role-filter").value);
     const exp = $("experience-filter").value;
     if (exp === "0-2") { params.set("exp_min", "0"); params.set("exp_max", "2"); }
@@ -103,7 +159,7 @@
       $("candidate-grid").innerHTML = candidates.map(candidateCard).join("");
       $("empty-state").classList.toggle("hidden", candidates.length !== 0);
       $("candidate-grid").classList.toggle("hidden", candidates.length === 0);
-      updateBulkToolbar();
+      $("export-csv").disabled = candidates.length === 0;
     } catch (error) { toast(error.message, true); }
   }
   function initials(name) { return String(name || "").trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "C"; }
@@ -111,17 +167,26 @@
   function candidateCard(candidate) {
     const fileType = FILE_TYPES.includes(candidate.file_type) ? candidate.file_type : "MANUAL";
     const skills = String(candidate.skills || "").split(",").map((skill) => skill.trim()).filter(Boolean).slice(0, 8);
+    const preferredLocations = [candidate.preferred_location, candidate.preferred_location_2, candidate.preferred_location_3].filter(Boolean);
     const menuOpen = state.menuId === candidate.id;
     return `<article class="candidate-card" data-status="${safe(candidate.status)}">
-      <div class="candidate-top"><label class="candidate-select" aria-label="Select ${safe(candidate.full_name)}"><input type="checkbox" data-select-candidate="${safe(candidate.id)}" ${state.selectedIds.has(candidate.id) ? "checked" : ""}><span></span></label><span class="candidate-avatar">${safe(initials(candidate.full_name))}</span><div class="candidate-title"><h3>${safe(candidate.full_name)}</h3><span class="candidate-role">${safe(candidate.role)}</span></div>
-      <div class="candidate-actions"><span class="status-label"><i class="status-dot ${safe(candidate.status)}"></i>${safe(STATUS_LABEL[candidate.status] || "Select")}</span><span class="format-badge mini">${safe(fileType)}</span><button class="menu-button" type="button" data-menu="${safe(candidate.id)}" aria-label="Candidate actions" aria-expanded="${menuOpen}">⋮</button>
-      ${menuOpen ? `<div class="candidate-menu" role="menu"><button type="button" data-action="edit" data-id="${safe(candidate.id)}">Edit Profile</button><button type="button" data-action="download" data-id="${safe(candidate.id)}">Download Resume</button><button type="button" data-action="whatsapp" data-id="${safe(candidate.id)}">Share via WhatsApp</button><button type="button" data-action="telegram" data-id="${safe(candidate.id)}">Share via Telegram</button><button type="button" data-action="copy" data-id="${safe(candidate.id)}">Copy Profile Link</button></div>` : ""}</div></div>
-      <div class="contact-row"><span>✉ ${safe(candidate.email)}</span><span>☎ ${safe(candidate.phone)}</span><span>⌖ ${safe(candidate.current_location)}</span>${candidate.preferred_location ? `<span>◎ ${safe(candidate.preferred_location)}</span>` : ""}</div>
+      <div class="candidate-top"><span class="candidate-avatar">${safe(initials(candidate.full_name))}</span><div class="candidate-title"><h3>${safe(candidate.full_name)}</h3><span class="candidate-role">${safe(candidate.role)}</span></div>
+      <div class="candidate-actions"><span class="format-badge mini">${safe(fileType)}</span><button class="menu-button" type="button" data-menu="${safe(candidate.id)}" aria-label="Candidate actions" aria-expanded="${menuOpen}">⋮</button>
+      ${menuOpen ? `<div class="candidate-menu" role="menu"><button type="button" data-action="edit" data-id="${safe(candidate.id)}">Edit Profile</button><button type="button" data-action="download" data-id="${safe(candidate.id)}">Download Resume</button><button type="button" data-action="whatsapp" data-id="${safe(candidate.id)}">Share via WhatsApp</button><button type="button" data-action="telegram" data-id="${safe(candidate.id)}">Share via Telegram</button><button type="button" data-action="copy" data-id="${safe(candidate.id)}">Copy Profile Link</button><button class="danger-menu-item" type="button" data-action="delete" data-id="${safe(candidate.id)}">Delete Profile</button></div>` : ""}</div></div>
+      <div class="contact-row"><span>✉ ${safe(candidate.email)}</span><span>☎ ${safe(candidate.phone)}</span><span>⌖ ${safe(candidate.current_location)}</span>${preferredLocations.length ? `<span>◎ ${safe(preferredLocations.join(", "))}</span>` : ""}</div>
       <div class="metric-row"><div class="metric"><span>Experience</span><strong>${safe(candidate.experience)} yrs</strong></div><div class="metric"><span>Current salary</span><strong>${safe(candidate.current_salary || "—")}</strong></div><div class="metric"><span>Expected</span><strong>${safe(candidate.expected_salary || "—")}</strong></div><div class="metric"><span>Notice</span><strong>${safe(candidate.notice_period || "—")}</strong></div></div>
       <div class="education-line"><strong>Education</strong> · ${safe(candidate.education)}</div>
       ${skills.length ? `<div class="skills-row">${skills.map((skill) => `<span class="skill-chip">${safe(skill)}</span>`).join("")}</div>` : ""}
       ${(candidate.remarks || candidate.feedback) ? `<div class="feedback-box">${candidate.remarks ? `<strong>Remarks:</strong> ${safe(candidate.remarks)} ` : ""}${candidate.feedback ? `<strong>Feedback:</strong> ${safe(candidate.feedback)}` : ""}</div>` : ""}
-      <div class="candidate-footer"><span class="saved-date">Added ${safe(formatDate(candidate.profile_date))}</span><button class="view-resume" type="button" data-view="${safe(candidate.id)}">View Resume</button></div>
+      <div class="candidate-footer"><span class="saved-date">Added ${safe(formatDate(candidate.profile_date))}</span><div class="candidate-footer-actions">
+        <label class="card-status-picker" data-status="${safe(candidate.status)}">
+          <i class="status-dot ${safe(candidate.status)}" aria-hidden="true"></i>
+          <select class="card-status-select" data-card-status="${safe(candidate.id)}" aria-label="Profile status for ${safe(candidate.full_name)}">
+            ${Object.entries(STATUS_LABEL).map(([status, label]) => `<option value="${safe(status)}"${candidate.status === status ? " selected" : ""}>${safe(label)}</option>`).join("")}
+          </select><span class="picker-chevron" aria-hidden="true">⌄</span>
+        </label>
+        <button class="view-resume" type="button" data-view="${safe(candidate.id)}">View Resume</button>
+      </div></div>
       </article>`;
   }
   function switchTab(tab) {
@@ -130,27 +195,13 @@
     $("tab-upload").classList.toggle("active", !viewing); $("tab-view").classList.toggle("active", viewing);
     $("page-title").textContent = viewing ? "Candidate profiles" : "Add a candidate";
     if (viewing) renderCandidates();
-    else { $("bulk-toolbar").classList.add("hidden"); $("select-visible").checked = false; }
-  }
-  function updateBulkToolbar() {
-    const toolbar = $("bulk-toolbar");
-    const viewing = !$("list-view").classList.contains("hidden");
-    toolbar.classList.toggle("hidden", !viewing);
-    const visibleIds = state.visibleCandidates.map((candidate) => candidate.id);
-    const selectedVisible = visibleIds.filter((id) => state.selectedIds.has(id)).length;
-    $("selection-count").textContent = `${state.selectedIds.size} selected`;
-    const selectAll = $("select-visible");
-    selectAll.checked = visibleIds.length > 0 && selectedVisible === visibleIds.length;
-    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visibleIds.length;
-    selectAll.disabled = visibleIds.length === 0;
-    $("apply-bulk-status").disabled = state.selectedIds.size === 0;
-    $("clear-selection").disabled = state.selectedIds.size === 0;
-    $("export-csv").disabled = state.visibleCandidates.length === 0;
+    else $("export-csv").disabled = true;
   }
   function exportCsv() {
     const columns = [
       ["Name", "full_name"], ["Email", "email"], ["Phone", "phone"], ["Job role", "role"],
-      ["Current location", "current_location"], ["Preferred location", "preferred_location"],
+      ["Current location", "current_location"], ["Preferred location 1", "preferred_location"],
+      ["Preferred location 2", "preferred_location_2"], ["Preferred location 3", "preferred_location_3"],
       ["Experience", "experience"], ["Notice period", "notice_period"], ["Current salary", "current_salary"],
       ["Expected salary", "expected_salary"], ["Education", "education"], ["Skills", "skills"],
       ["Status", "status"], ["Profile date", "profile_date"], ["Remarks", "remarks"], ["Feedback", "feedback"],
@@ -167,13 +218,26 @@
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast(`Exported ${state.visibleCandidates.length} candidate${state.visibleCandidates.length === 1 ? "" : "s"}.`);
   }
-  async function applyBulkStatus() {
-    const candidateIds = [...state.selectedIds];
-    if (!candidateIds.length) return;
+  async function updateCandidateStatus(select) {
+    const candidate = state.candidates.find((item) => item.id === select.dataset.cardStatus);
+    if (!candidate || select.value === candidate.status) return;
+    const previousStatus = candidate.status;
+    select.disabled = true;
     try {
-      const result = await api("/api/resumes/bulk-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ candidate_ids: candidateIds, status: $("bulk-status").value }) });
-      state.selectedIds.clear(); await refreshCandidates(); toast(`Updated ${result.updated} candidate${result.updated === 1 ? "" : "s"}.`);
-    } catch (error) { toast(error.message, true); }
+      await api("/api/resumes/bulk-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidate_ids: [candidate.id], status: select.value }),
+      });
+      const nextStatus = select.value;
+      await refreshCandidates();
+      toast(`Profile status updated to ${STATUS_LABEL[nextStatus]}.`);
+    } catch (error) {
+      select.value = previousStatus;
+      toast(error.message, true);
+    } finally {
+      select.disabled = false;
+    }
   }
   async function openSettings() {
     $("account-menu").classList.add("hidden");
@@ -264,7 +328,6 @@
     clearFile();
     Object.entries(candidate).forEach(([key, value]) => { const field = $(key); if (field && value != null) field.value = value; });
     setProfileStatus(candidate.status);
-    $("upload-role").value = ROLES.includes(candidate.role) ? candidate.role : "";
     $("form-mode").classList.remove("hidden"); $("save-button").querySelector("span").textContent = "Update Candidate";
     $("candidate-form").dataset.hadFile = candidate.has_file ? "true" : "false";
     if (candidate.has_file) {
@@ -292,7 +355,17 @@
     } catch (error) { toast(error.message, true); }
   }
   async function saveCandidate(event) {
-    event.preventDefault(); const button = $("save-button"); button.disabled = true;
+    event.preventDefault();
+    const phone = $("phone").value.trim();
+    if (!/^[0-9]{10}$/.test(phone)) {
+      $("phone").setCustomValidity("Invalid phone number. Enter exactly 10 digits.");
+      $("phone").reportValidity();
+      $("phone").focus();
+      toast("Invalid phone number. Enter exactly 10 digits.", true);
+      return;
+    }
+    $("phone").setCustomValidity("");
+    const button = $("save-button"); button.disabled = true;
     try {
       const endpoint = state.editingId ? `/api/resumes/${encodeURIComponent(state.editingId)}` : "/api/resumes";
       const candidate = await api(endpoint, { method: state.editingId ? "PUT" : "POST", body: formData() });
@@ -303,7 +376,8 @@
     finally { button.disabled = false; }
   }
   function candidateSummary(candidate) {
-    return `${candidate.full_name} — ${candidate.role}\nExperience: ${candidate.experience} years\nLocation: ${candidate.current_location}${candidate.preferred_location ? ` (preferred: ${candidate.preferred_location})` : ""}\nEducation: ${candidate.education}\nStatus: ${STATUS_LABEL[candidate.status] || "Select"}`;
+    const preferredLocations = [candidate.preferred_location, candidate.preferred_location_2, candidate.preferred_location_3].filter(Boolean);
+    return `${candidate.full_name} — ${candidate.role}\nExperience: ${candidate.experience} years\nLocation: ${candidate.current_location}${preferredLocations.length ? ` (preferred: ${preferredLocations.join(", ")})` : ""}\nEducation: ${candidate.education}\nStatus: ${STATUS_LABEL[candidate.status] || "Select"}`;
   }
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); }
@@ -316,6 +390,7 @@
     const candidate = state.candidates.find((item) => item.id === id); if (!candidate) return;
     state.menuId = null; renderCandidates();
     if (action === "edit") { populateForm(candidate); return; }
+    if (action === "delete") { openDeleteConfirmation(candidate); return; }
     if (action === "download") { await downloadResume(candidate); return; }
     const summary = candidateSummary(candidate); const link = `${location.origin}${location.pathname}#profile=${encodeURIComponent(candidate.id)}`;
     if (action === "whatsapp") window.open(`https://wa.me/?text=${encodeURIComponent(`${summary}\n\n${link}`)}`, "_blank", "noopener,noreferrer");
@@ -340,8 +415,9 @@
   }
   function summarySheet(candidate) {
     const skills = String(candidate.skills || "").split(",").map((skill) => skill.trim()).filter(Boolean);
+    const preferredLocations = [candidate.preferred_location, candidate.preferred_location_2, candidate.preferred_location_3].filter(Boolean);
     return `<article class="summary-sheet"><p class="eyebrow">CANDIDATE PROFILE</p><h1>${safe(candidate.full_name)}</h1><span class="summary-role">${safe(candidate.role)}</span>
-      <div class="summary-meta"><span><strong>Email</strong><br>${safe(candidate.email)}</span><span><strong>Phone</strong><br>${safe(candidate.phone)}</span><span><strong>Current location</strong><br>${safe(candidate.current_location)}</span><span><strong>Preferred location</strong><br>${safe(candidate.preferred_location || "—")}</span><span><strong>Experience</strong><br>${safe(candidate.experience)} years</span><span><strong>Profile status</strong><br>${safe(STATUS_LABEL[candidate.status])}</span><span><strong>Current salary</strong><br>${safe(candidate.current_salary || "—")}</span><span><strong>Expected salary</strong><br>${safe(candidate.expected_salary || "—")}</span><span><strong>Notice period</strong><br>${safe(candidate.notice_period || "—")}</span><span><strong>Profile date</strong><br>${safe(formatDate(candidate.profile_date))}</span></div>
+      <div class="summary-meta"><span><strong>Email</strong><br>${safe(candidate.email)}</span><span><strong>Phone</strong><br>${safe(candidate.phone)}</span><span><strong>Current location</strong><br>${safe(candidate.current_location)}</span><span><strong>Preferred locations</strong><br>${safe(preferredLocations.join(", ") || "—")}</span><span><strong>Experience</strong><br>${safe(candidate.experience)} years</span><span><strong>Profile status</strong><br>${safe(STATUS_LABEL[candidate.status])}</span><span><strong>Current salary</strong><br>${safe(candidate.current_salary || "—")}</span><span><strong>Expected salary</strong><br>${safe(candidate.expected_salary || "—")}</span><span><strong>Notice period</strong><br>${safe(candidate.notice_period || "—")}</span><span><strong>Profile date</strong><br>${safe(formatDate(candidate.profile_date))}</span></div>
       <h2>Education</h2><p>${safe(candidate.education)}</p>${skills.length ? `<h2>Skills</h2><p>${skills.map(safe).join(" · ")}</p>` : ""}${candidate.remarks ? `<h2>Remarks</h2><p>${safe(candidate.remarks)}</p>` : ""}${candidate.feedback ? `<h2>Feedback</h2><p>${safe(candidate.feedback)}</p>` : ""}</article>`;
   }
   async function openResume(candidate) {
@@ -404,23 +480,12 @@
     $("password-settings-form").addEventListener("submit", saveAccountPassword);
     $("settings-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-settings]")) closeSettings(); });
     $("activity-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-activity]")) closeActivity(); });
-    $("select-visible").addEventListener("change", (event) => {
-      state.visibleCandidates.forEach((candidate) => event.target.checked ? state.selectedIds.add(candidate.id) : state.selectedIds.delete(candidate.id));
-      renderCandidates();
-    });
     $("candidate-grid").addEventListener("change", (event) => {
-      const checkbox = event.target.closest("[data-select-candidate]");
-      if (!checkbox) return;
-      if (checkbox.checked) state.selectedIds.add(checkbox.dataset.selectCandidate);
-      else state.selectedIds.delete(checkbox.dataset.selectCandidate);
-      updateBulkToolbar();
+      const select = event.target.closest("[data-card-status]");
+      if (select) updateCandidateStatus(select);
     });
-    $("apply-bulk-status").addEventListener("click", applyBulkStatus);
-    $("clear-selection").addEventListener("click", () => { state.selectedIds.clear(); renderCandidates(); });
     $("export-csv").addEventListener("click", exportCsv);
     $("tab-upload").addEventListener("click", () => switchTab("upload")); $("tab-view").addEventListener("click", () => switchTab("view"));
-    $("upload-role").addEventListener("change", (event) => { if (event.target.value) $("role").value = event.target.value; });
-    $("role").addEventListener("change", (event) => { if (event.target.value) $("upload-role").value = ROLES.includes(event.target.value) ? event.target.value : ""; });
     $("browse-button").addEventListener("click", (event) => { event.stopPropagation(); $("resume-file").click(); });
     $("dropzone").addEventListener("click", (event) => { if (event.target.id !== "browse-button") $("resume-file").click(); });
     $("dropzone").addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); $("resume-file").click(); } });
@@ -440,13 +505,17 @@
     });
     $("candidate-form").addEventListener("submit", saveCandidate);
     $("email").addEventListener("blur", checkDuplicate); $("phone").addEventListener("blur", checkDuplicate);
-    $("email").addEventListener("input", () => $("duplicate-alert").classList.add("hidden")); $("phone").addEventListener("input", () => $("duplicate-alert").classList.add("hidden"));
+    $("email").addEventListener("input", () => $("duplicate-alert").classList.add("hidden"));
+    $("phone").addEventListener("input", () => {
+      $("duplicate-alert").classList.add("hidden");
+      $("phone").setCustomValidity("");
+    });
     $("update-existing-button").addEventListener("click", () => { const candidate = state.candidates.find((item) => item.id === state.duplicateId); if (candidate) populateForm(candidate); });
     const updateFilters = debounce(renderCandidates);
-    ["search-filter", "location-filter", "role-filter", "experience-filter", "date-filter", "month-filter"].forEach((id) => $(id).addEventListener(id === "search-filter" ? "input" : "change", updateFilters));
+    ["search-filter", "location-filter", "preferred-location-filter", "role-filter", "experience-filter", "date-filter", "month-filter"].forEach((id) => $(id).addEventListener(id === "search-filter" ? "input" : "change", updateFilters));
     document.querySelectorAll("[data-date-mode]").forEach((button) => button.addEventListener("click", () => setDateMode(button.dataset.dateMode)));
     document.querySelectorAll("[data-status-filter]").forEach((button) => button.addEventListener("click", () => { state.filterStatus = button.dataset.statusFilter; document.querySelectorAll("[data-status-filter]").forEach((pill) => pill.classList.toggle("active", pill === button)); renderCandidates(); }));
-    $("reset-filters").addEventListener("click", () => { $("search-filter").value = ""; $("location-filter").value = ""; $("role-filter").value = ""; $("experience-filter").value = ""; $("date-filter").value = ""; $("month-filter").value = ""; state.filterStatus = ""; document.querySelectorAll("[data-status-filter]").forEach((pill) => pill.classList.toggle("active", pill.dataset.statusFilter === "")); setDateMode("all"); renderCandidates(); });
+    $("reset-filters").addEventListener("click", () => { $("search-filter").value = ""; $("location-filter").value = ""; $("preferred-location-filter").value = ""; $("role-filter").value = ""; $("experience-filter").value = ""; $("date-filter").value = ""; $("month-filter").value = ""; state.filterStatus = ""; document.querySelectorAll("[data-status-filter]").forEach((pill) => pill.classList.toggle("active", pill.dataset.statusFilter === "")); setDateMode("all"); renderCandidates(); });
     $("empty-upload-button").addEventListener("click", () => switchTab("upload"));
     $("candidate-grid").addEventListener("click", async (event) => {
       const menu = event.target.closest("[data-menu]"); const view = event.target.closest("[data-view]"); const action = event.target.closest("[data-action]");
@@ -454,9 +523,13 @@
       if (view) { const candidate = state.candidates.find((item) => item.id === view.dataset.view); if (candidate) await openResume(candidate); return; }
       if (action) await doCandidateAction(action.dataset.action, action.dataset.id);
     });
+    $("delete-confirm-modal").addEventListener("click", (event) => {
+      if (event.target.closest("[data-close-delete]")) closeDeleteConfirmation();
+    });
+    $("confirm-delete").addEventListener("click", deleteCandidate);
     $("modal-download").addEventListener("click", () => { if (state.modalCandidate) downloadResume(state.modalCandidate); });
     $("resume-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-modal]")) closeModal(); });
-    document.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeModal(); closeSettings(); closeActivity(); state.menuId = null; renderCandidates(); } });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeModal(); closeSettings(); closeActivity(); closeDeleteConfirmation(); state.menuId = null; renderCandidates(); } });
     document.addEventListener("click", (event) => {
       if (!event.target.closest(".candidate-actions") && state.menuId) { state.menuId = null; renderCandidates(); }
       if (!event.target.closest(".status-picker")) { $("status-options").classList.add("hidden"); $("status-trigger").setAttribute("aria-expanded", "false"); }

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=20261229-2">
 </head>
 <body>
   <main id="login-screen" class="login-screen">
@@ -32,7 +32,7 @@
       <a class="brand" href="#" aria-label="SmartHire home"><span class="brand-mark">S</span><span>Smart<span>Hire</span></span></a>
       <nav class="mode-switch" aria-label="Workspace mode">
         <button id="tab-upload" class="mode-tab active" type="button">Upload Resume</button>
-        <button id="tab-view" class="mode-tab" type="button">View Resumes <span id="nav-count" class="count-badge">0</span></button>
+        <button id="tab-view" class="mode-tab" type="button">View Resumes</button>
       </nav>
       <div class="user-controls">
         <button id="account-menu-trigger" class="account-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span id="user-avatar" class="user-avatar">HR</span><span id="user-name" class="user-name">HR User</span><span class="menu-chevron" aria-hidden="true">⌄</span></button>
@@ -52,8 +52,9 @@
           <div class="overview-menu" aria-label="Candidate overview">
             <article class="kpi-card"><span class="kpi-icon indigo">▤</span><div><p>Total Resumes</p><strong id="kpi-total">0</strong></div></article>
             <article class="kpi-card"><span class="kpi-icon green">●</span><div><p>Selected Profiles</p><strong id="kpi-select">0</strong></div></article>
-            <article class="kpi-card"><span class="kpi-icon orange">●</span><div><p>On Hold / Future</p><strong id="kpi-hold">0</strong></div></article>
-            <article class="kpi-card"><span class="kpi-icon violet">⌁</span><div><p>Avg. Experience</p><strong><span id="kpi-experience">0</span><small> yrs</small></strong></div></article>
+            <article class="kpi-card"><span class="kpi-icon orange">●</span><div><p>On Hold</p><strong id="kpi-hold">0</strong></div></article>
+            <article class="kpi-card"><span class="kpi-icon rose">●</span><div><p>Rejected</p><strong id="kpi-reject">0</strong></div></article>
+            <article class="kpi-card"><span class="kpi-icon sky">●</span><div><p>Consider in Future</p><strong id="kpi-future">0</strong></div></article>
           </div>
         </details>
       </div>
@@ -62,8 +63,6 @@
         <form id="candidate-form" class="candidate-layout">
           <section class="panel upload-panel">
             <div class="panel-heading"><div><span class="step-index">01</span><div><h2>Resume attachment</h2><p>Upload a file for this profile</p></div></div></div>
-            <label class="field-label" for="upload-role">Job role</label>
-            <select id="upload-role" class="control"><option value="">Select a role</option></select>
             <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose a resume file">
               <input id="resume-file" type="file" accept=".pdf,.jpeg,.jpg,.png,.docx" hidden>
               <span class="upload-icon">↑</span><strong>Drop your file here</strong><span>or <button id="browse-button" class="text-button" type="button">browse files</button></span>
@@ -86,7 +85,7 @@
               <div class="form-grid two">
                 <label>Full name <em>*</em><input id="full_name" name="full_name" class="control" maxlength="160" required placeholder="Candidate name"></label>
                 <label>Email ID <em>*</em><input id="email" name="email" class="control" type="email" maxlength="320" required placeholder="name@email.com"></label>
-                <label>Phone number <em>*</em><input id="phone" name="phone" class="control" type="tel" maxlength="40" required placeholder="+1 555 000 0000"></label>
+                <label>Phone number <em>*</em><input id="phone" name="phone" class="control" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="10-digit phone number"></label>
                 <label>Assigned job role <em>*</em><select id="role" name="role" class="control" required></select></label>
               </div>
             </fieldset>
@@ -94,12 +93,65 @@
               <legend>Location, experience &amp; compensation</legend>
               <div class="form-grid two">
                 <label>Current location <em>*</em><input id="current_location" name="current_location" class="control" required maxlength="160" placeholder="City, country"></label>
-                <label>Preferred location<input id="preferred_location" name="preferred_location" class="control" maxlength="160" placeholder="City or remote"></label>
+                <label>Preferred location 1
+                  <input id="preferred_location" name="preferred_location" class="control" list="preferred-location-options" maxlength="160" placeholder="Select or type preferred location">
+                  <datalist id="preferred-location-options">
+                    <option value="Coimbatore"></option>
+                    <option value="Avinashi"></option>
+                    <option value="Tiruppur"></option>
+                    <option value="Erode"></option>
+                    <option value="Salem"></option>
+                    <option value="Trichy"></option>
+                    <option value="Thanjavur"></option>
+                    <option value="Madurai"></option>
+                    <option value="Sivakasi"></option>
+                    <option value="Kovilpatti"></option>
+                    <option value="Tirunelveli"></option>
+                    <option value="Thoothukudi"></option>
+                    <option value="Attur"></option>
+                    <option value="Perambalur"></option>
+                    <option value="Chennai"></option>
+                    <option value="Urapakkam"></option>
+                    <option value="T Nagar"></option>
+                    <option value="Anna Nagar"></option>
+                    <option value="Velachery"></option>
+                    <option value="ECR"></option>
+                    <option value="VR Mall"></option>
+                    <option value="Bangalore"></option>
+                    <option value="Jayanagar"></option>
+                    <option value="Koramangala"></option>
+                    <option value="Pondicherry"></option>
+                    <option value="Pollachi"></option>
+                    <option value="Kumbakonam"></option>
+                    <option value="Hyderabad"></option>
+                  </datalist>
+                </label>
+                <label>Preferred location 2<input id="preferred_location_2" name="preferred_location_2" class="control" list="preferred-location-options" maxlength="160" placeholder="Select or type preferred location"></label>
+                <label>Preferred location 3<input id="preferred_location_3" name="preferred_location_3" class="control" list="preferred-location-options" maxlength="160" placeholder="Select or type preferred location"></label>
                 <label>Experience in years <em>*</em><input id="experience" name="experience" class="control" type="number" min="0" max="80" step="0.5" required placeholder="0"></label>
-                <label>Notice period<input id="notice_period" name="notice_period" class="control" maxlength="100" placeholder="e.g. 30 days"></label>
-                <label>Current salary<input id="current_salary" name="current_salary" class="control" maxlength="100" placeholder="e.g. $80,000"></label>
-                <label>Expected salary<input id="expected_salary" name="expected_salary" class="control" maxlength="100" placeholder="e.g. $95,000"></label>
-                <label>Education / degree <em>*</em><input id="education" name="education" class="control" required maxlength="240" placeholder="Degree or qualification"></label>
+                <label>Notice period
+                  <input id="notice_period" name="notice_period" class="control" list="notice-options" maxlength="100" placeholder="Select or type notice period">
+                  <datalist id="notice-options">
+                    <option value="Immediate"></option>
+                    <option value="15 Days"></option>
+                    <option value="30 Days"></option>
+                    <option value="45 Days"></option>
+                    <option value="60 Days"></option>
+                    <option value="90 Days"></option>
+                  </datalist>
+                </label>
+                <label>Current salary<input id="current_salary" name="current_salary" class="control" maxlength="100" placeholder="e.g. ₹25,000"></label>
+                <label>Expected salary<input id="expected_salary" name="expected_salary" class="control" maxlength="100" placeholder="e.g. ₹35,000"></label>
+                <label>Education / degree <em>*</em>
+                  <input id="education" name="education" class="control" list="education-options" required maxlength="240" placeholder="Select or type education">
+                  <datalist id="education-options">
+                    <option value="10th"></option>
+                    <option value="12th"></option>
+                    <option value="DIPLOMA"></option>
+                    <option value="UG"></option>
+                    <option value="PG"></option>
+                  </datalist>
+                </label>
                 <label>Skills<input id="skills" name="skills" class="control" maxlength="1200" placeholder="React, Python, SQL"></label>
               </div>
             </fieldset>
@@ -135,7 +187,8 @@
           </div>
           <div class="filter-grid">
             <label class="search-field"><span>⌕</span><input id="search-filter" class="control" type="search" placeholder="Name or keyword"></label>
-            <select id="location-filter" class="control"><option value="">All locations</option></select>
+            <select id="location-filter" class="control"><option value="">Current location</option></select>
+            <select id="preferred-location-filter" class="control"><option value="">Preferred location</option></select>
             <select id="role-filter" class="control"><option value="">All job roles</option></select>
             <select id="experience-filter" class="control"><option value="">Any experience</option><option value="0-2">0–2 Years</option><option value="2-5">2–5 Years</option><option value="5+">5+ Years</option></select>
           </div>
@@ -147,15 +200,7 @@
             <button class="status-pill" type="button" data-status-filter="future"><i class="status-dot future"></i>Consider in Future</button>
           </div>
         </section>
-        <section id="bulk-toolbar" class="bulk-toolbar hidden" aria-label="Bulk candidate actions">
-          <label class="select-visible"><input id="select-visible" type="checkbox"><span>Select visible</span></label>
-          <span id="selection-count" class="selection-count">0 selected</span>
-          <label class="bulk-status-label" for="bulk-status">Set status</label>
-          <select id="bulk-status" class="control compact" aria-label="New status">
-            <option value="select">Select</option><option value="hold">Hold</option><option value="reject">Reject</option><option value="future">Consider in Future</option>
-          </select>
-          <button id="apply-bulk-status" class="button primary small" type="button">Update status</button>
-          <button id="clear-selection" class="button quiet small" type="button">Clear selection</button>
+        <section class="candidate-toolbar" aria-label="Candidate export">
           <button id="export-csv" class="button secondary small" type="button">↓ Export CSV</button>
         </section>
         <div id="candidate-grid" class="candidate-grid"></div>
@@ -168,6 +213,18 @@
     <div class="modal-backdrop" data-close-modal></div><section class="modal-dialog resume-dialog">
       <header class="modal-header"><div><span id="modal-format" class="format-badge">PDF</span><div><h2 id="modal-title">Candidate resume</h2><p id="modal-filename"></p></div></div><div class="modal-actions"><button id="modal-download" class="button secondary small" type="button">↓ Download</button><button class="icon-button" type="button" data-close-modal aria-label="Close">×</button></div></header>
       <div id="resume-content" class="resume-content"></div>
+    </section>
+  </div>
+  <div id="delete-confirm-modal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="delete-confirm-title">
+    <div class="modal-backdrop" data-close-delete></div>
+    <section class="modal-dialog delete-confirm-dialog">
+      <div class="delete-confirm-icon" aria-hidden="true">!</div>
+      <h2 id="delete-confirm-title">Delete candidate profile?</h2>
+      <p>This will permanently delete <strong id="delete-candidate-name"></strong> and its attached resume.</p>
+      <div class="delete-confirm-actions">
+        <button id="cancel-delete" class="button secondary" type="button" data-close-delete>Cancel</button>
+        <button id="confirm-delete" class="button danger" type="button">Delete profile</button>
+      </div>
     </section>
   </div>
   <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -198,6 +255,6 @@
     </section>
   </div>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
-  <script src="/app.js" defer></script>
+  <script src="/app.js?v=20261230-2" defer></script>
 </body>
 </html>

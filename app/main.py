@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFi
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
-from sqlalchemy import JSON, Date, DateTime, Float, ForeignKey, Integer, String, Text, cast, create_engine, func, or_, select
+from sqlalchemy import JSON, Date, DateTime, Float, ForeignKey, Integer, String, Text, cast, create_engine, func, or_, select, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -61,6 +61,8 @@ class Candidate(Base):
     role: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     current_location: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     preferred_location: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    preferred_location_2: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    preferred_location_3: Mapped[str] = mapped_column(String(160), nullable=False, default="")
     experience: Mapped[float] = mapped_column(Float, nullable=False)
     notice_period: Mapped[str] = mapped_column(String(100), nullable=False, default="")
     current_salary: Mapped[str] = mapped_column(String(100), nullable=False, default="")
@@ -221,6 +223,8 @@ def _validate_profile(
         raise HTTPException(status_code=422, detail="Email, phone, job role, or location exceeds its maximum length.")
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email.strip()):
         raise HTTPException(status_code=422, detail="Enter a valid email address.")
+    if not re.fullmatch(r"[0-9]{10}", phone.strip()):
+        raise HTTPException(status_code=422, detail="Invalid phone number. Enter exactly 10 digits.")
     if not math.isfinite(experience) or experience < 0 or experience > 80:
         raise HTTPException(status_code=422, detail="Experience must be between 0 and 80 years.")
     if status not in STATUSES:
@@ -299,7 +303,10 @@ def _candidate_dict(candidate: Candidate) -> dict:
     return {
         "id": candidate.id, "full_name": candidate.full_name, "email": candidate.email,
         "phone": candidate.phone, "role": candidate.role, "current_location": candidate.current_location,
-        "preferred_location": candidate.preferred_location, "experience": candidate.experience,
+        "preferred_location": candidate.preferred_location,
+        "preferred_location_2": candidate.preferred_location_2,
+        "preferred_location_3": candidate.preferred_location_3,
+        "experience": candidate.experience,
         "notice_period": candidate.notice_period, "current_salary": candidate.current_salary,
         "expected_salary": candidate.expected_salary, "education": candidate.education,
         "skills": ", ".join(candidate.skills or []), "status": candidate.status, "profile_date": candidate.profile_date.isoformat(),
@@ -310,14 +317,17 @@ def _candidate_dict(candidate: Candidate) -> dict:
 
 def _form_values(
     full_name: str, email: str, phone: str, role: str, current_location: str,
-    preferred_location: str, experience: float, notice_period: str, current_salary: str,
-    expected_salary: str, education: str, skills: str, status: str, profile_date: str,
-    remarks: str, feedback: str,
+    preferred_location: str, preferred_location_2: str, preferred_location_3: str,
+    experience: float, notice_period: str, current_salary: str, expected_salary: str,
+    education: str, skills: str, status: str, profile_date: str, remarks: str, feedback: str,
 ) -> dict:
     return {
         "full_name": full_name.strip(), "email": email.strip().lower(), "phone": phone.strip(),
         "role": role.strip(), "current_location": current_location.strip(),
-        "preferred_location": preferred_location.strip(), "experience": experience,
+        "preferred_location": preferred_location.strip(),
+        "preferred_location_2": preferred_location_2.strip(),
+        "preferred_location_3": preferred_location_3.strip(),
+        "experience": experience,
         "notice_period": notice_period.strip(), "current_salary": current_salary.strip(),
         "expected_salary": expected_salary.strip(), "education": education.strip(),
         "skills": [skill.strip() for skill in skills.split(",") if skill.strip()], "status": status, "profile_date": profile_date,
@@ -327,7 +337,8 @@ def _form_values(
 
 def _validate_optional_lengths(values: dict) -> None:
     limits = {
-        "full_name": 160, "preferred_location": 160, "notice_period": 100,
+        "full_name": 160, "preferred_location": 160, "preferred_location_2": 160,
+        "preferred_location_3": 160, "notice_period": 100,
         "current_salary": 100, "expected_salary": 100, "education": 240,
         "remarks": 500, "feedback": 3000,
     }
@@ -441,7 +452,7 @@ def list_activity(
 def list_candidates(
     _: Annotated[HRAccount, Depends(current_user)],
     db: Annotated[Session, Depends(get_db)],
-    q: str = "", location: str = "", role: str = "",
+    q: str = "", location: str = "", preferred_location: str = "", role: str = "",
     exp_min: float | None = None, exp_max: float | None = None,
     status: str = "", date_filter: date | None = Query(default=None, alias="date"),
     month: str = "",
@@ -454,6 +465,8 @@ def list_candidates(
             func.lower(Candidate.email).like(pattern.lower()),
             func.lower(Candidate.education).like(pattern.lower()),
             func.lower(Candidate.preferred_location).like(pattern.lower()),
+            func.lower(Candidate.preferred_location_2).like(pattern.lower()),
+            func.lower(Candidate.preferred_location_3).like(pattern.lower()),
             func.lower(Candidate.remarks).like(pattern.lower()),
             func.lower(Candidate.feedback).like(pattern.lower()),
             func.lower(cast(Candidate.skills, String)).like(pattern.lower()),
@@ -462,6 +475,12 @@ def list_candidates(
         ))
     if location:
         query = query.where(Candidate.current_location == location)
+    if preferred_location:
+        query = query.where(or_(
+            Candidate.preferred_location == preferred_location,
+            Candidate.preferred_location_2 == preferred_location,
+            Candidate.preferred_location_3 == preferred_location,
+        ))
     if role:
         query = query.where(Candidate.role == role)
     if exp_min is not None:
@@ -519,6 +538,7 @@ async def create_candidate(
     full_name: Annotated[str, Form()], email: Annotated[str, Form()], phone: Annotated[str, Form()],
     role: Annotated[str, Form()], current_location: Annotated[str, Form()],
     preferred_location: Annotated[str, Form()] = "", experience: Annotated[float, Form()] = 0,
+    preferred_location_2: Annotated[str, Form()] = "", preferred_location_3: Annotated[str, Form()] = "",
     notice_period: Annotated[str, Form()] = "", current_salary: Annotated[str, Form()] = "",
     expected_salary: Annotated[str, Form()] = "", education: Annotated[str, Form()] = "",
     skills: Annotated[str, Form()] = "", status: Annotated[str, Form()] = "select",
@@ -527,7 +547,7 @@ async def create_candidate(
 ):
     parsed_date = _validate_profile(full_name, email, phone, role, current_location, experience, education, status, profile_date)
     content, filename, file_type, file_mime, file_size = await _read_attachment(file)
-    values = _form_values(full_name, email, phone, role, current_location, preferred_location, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
+    values = _form_values(full_name, email, phone, role, current_location, preferred_location, preferred_location_2, preferred_location_3, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
     _validate_optional_lengths(values)
     saved_filename = None
     try:
@@ -553,6 +573,7 @@ async def update_candidate(
     full_name: Annotated[str, Form()], email: Annotated[str, Form()], phone: Annotated[str, Form()],
     role: Annotated[str, Form()], current_location: Annotated[str, Form()],
     preferred_location: Annotated[str, Form()] = "", experience: Annotated[float, Form()] = 0,
+    preferred_location_2: Annotated[str, Form()] = "", preferred_location_3: Annotated[str, Form()] = "",
     notice_period: Annotated[str, Form()] = "", current_salary: Annotated[str, Form()] = "",
     expected_salary: Annotated[str, Form()] = "", education: Annotated[str, Form()] = "",
     skills: Annotated[str, Form()] = "", status: Annotated[str, Form()] = "select",
@@ -565,7 +586,7 @@ async def update_candidate(
         raise HTTPException(status_code=404, detail="Candidate profile not found.")
     parsed_date = _validate_profile(full_name, email, phone, role, current_location, experience, education, status, profile_date)
     content, filename, file_type, file_mime, file_size = await _read_attachment(file)
-    values = _form_values(full_name, email, phone, role, current_location, preferred_location, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
+    values = _form_values(full_name, email, phone, role, current_location, preferred_location, preferred_location_2, preferred_location_3, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
     _validate_optional_lengths(values)
     old_path = candidate.file_path
     new_path = None
@@ -614,6 +635,39 @@ def bulk_update_status(
     return {"updated": len(candidates), "status": payload.status}
 
 
+@app.delete("/api/resumes/{candidate_id}")
+def delete_candidate(
+    candidate_id: str,
+    account: Annotated[HRAccount, Depends(current_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    candidate = db.get(Candidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Candidate profile not found.")
+    file_path = candidate.file_path
+    candidate_name = candidate.full_name
+    try:
+        db.execute(
+            update(ActivityLog)
+            .where(ActivityLog.candidate_id == candidate.id)
+            .values(candidate_id=None)
+        )
+        _log_activity(db, account, "candidate.deleted", f"Deleted candidate profile: {candidate_name}.")
+        db.delete(candidate)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    try:
+        _delete_file(file_path)
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Candidate profile was deleted, but its attached resume could not be removed.",
+        ) from exc
+    return {"deleted": True, "id": candidate_id}
+
+
 @app.get("/api/resumes/{candidate_id}/file")
 def get_candidate_file(
     candidate_id: str, _: Annotated[HRAccount, Depends(current_user)], db: Annotated[Session, Depends(get_db)],
@@ -638,7 +692,7 @@ def get_candidate_file(
 
 @app.get("/", include_in_schema=False)
 def home():
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/{asset:path}", include_in_schema=False)
@@ -646,10 +700,10 @@ def static_assets(asset: str):
     target = (STATIC_DIR / asset).resolve()
     if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
         raise HTTPException(status_code=404, detail="Not found.")
-    return FileResponse(target)
+    return FileResponse(target, headers={"Cache-Control": "no-store"})
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=APP_PORT)
+    uvicorn.run(app, host="127.0.0.1", port=APP_PORT)
