@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -101,7 +102,7 @@ class ApiWorkflowTests(unittest.TestCase):
         with self.sessions() as db:
             db.add(main.HRAccount(
                 id=self.account_id, display_name=main.HR_DISPLAY_NAME, email=main.HR_EMAIL,
-                password_hash=main._hash_password(main.HR_PASSWORD), token_version=0,
+                password_hash=main._hash_password(main.HR_PASSWORD), token_version=0, is_admin=True,
             ))
             db.commit()
         for path in main.UPLOAD_DIR.iterdir():
@@ -142,6 +143,16 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertEqual(candidate["preferred_location_2"], "Coimbatore")
         self.assertEqual(candidate["preferred_location_3"], "Chennai")
 
+        excel = self.client.get("/api/resumes/export?status=select", headers=headers)
+        self.assertEqual(excel.status_code, 200, excel.text)
+        self.assertIn("spreadsheetml", excel.headers["content-type"])
+        workbook = load_workbook(io.BytesIO(excel.content))
+        worksheet = workbook.active
+        headings = [cell.value for cell in worksheet[1]]
+        self.assertNotIn("Resume file", headings)
+        self.assertEqual(worksheet["O2"].value, "Select")
+        self.assertTrue(worksheet["O2"].fill.fgColor.rgb.endswith("10B981"))
+
         filtered = self.client.get("/api/resumes?q=python&month=2026-12", headers=headers)
         self.assertEqual([row["id"] for row in filtered.json()], [candidate["id"]])
         self.assertEqual([row["id"] for row in self.client.get("/api/resumes?q=coimbatore", headers=headers).json()], [candidate["id"]])
@@ -157,6 +168,9 @@ class ApiWorkflowTests(unittest.TestCase):
         updated = self.client.put(f"/api/resumes/{candidate['id']}", data=fields, headers=headers)
         self.assertEqual(updated.status_code, 200, updated.text)
         self.assertEqual(updated.json()["status"], "hold")
+        hold_excel = self.client.get("/api/resumes/export?status=hold", headers=headers)
+        hold_sheet = load_workbook(io.BytesIO(hold_excel.content)).active
+        self.assertTrue(hold_sheet["O2"].fill.fgColor.rgb.endswith("F59E0B"))
         self.assertEqual(self.client.get("/api/resumes?status=select", headers=headers).json(), [])
         self.assertEqual(len(self.client.get("/api/resumes?status=hold", headers=headers).json()), 1)
 
@@ -224,8 +238,11 @@ class ApiWorkflowTests(unittest.TestCase):
         page = self.client.get("/")
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page.headers["cache-control"], "no-store")
-        self.assertIn("/app.js?v=20261230-2", page.text)
-        script = self.client.get("/app.js?v=20261230-2")
+        self.assertIn('id="login-name"', page.text)
+        self.assertIn('id="show-registration"', page.text)
+        self.assertIn('id="manage-accounts-menu-item"', page.text)
+        self.assertIn("/app.js?v=20261230-8", page.text)
+        script = self.client.get("/app.js?v=20261230-8")
         self.assertEqual(script.status_code, 200)
         self.assertEqual(script.headers["cache-control"], "no-store")
 
@@ -307,6 +324,74 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/auth/login", json={
             "email": "lead@example.com", "password": "a-new-long-test-password",
         }).status_code, 200)
+
+    def test_admin_manages_hr_accounts_and_profile_history_shows_actor(self):
+        admin_headers = {"Authorization": f"Bearer {self.token}"}
+        created_account = self.client.post("/api/hr-accounts", json={
+            "display_name": "New Recruiter",
+            "email": "recruiter@example.com",
+            "password": "recruiter-long-password",
+        }, headers=admin_headers)
+        self.assertEqual(created_account.status_code, 201, created_account.text)
+        self.assertFalse(created_account.json()["is_admin"])
+
+        rejected_name = self.client.post("/api/auth/login", json={
+            "username": "Someone Else", "email": "recruiter@example.com",
+            "password": "recruiter-long-password",
+        })
+        self.assertEqual(rejected_name.status_code, 401)
+        recruiter_login = self.client.post("/api/auth/login", json={
+            "username": "New Recruiter", "email": "recruiter@example.com",
+            "password": "recruiter-long-password",
+        })
+        self.assertEqual(recruiter_login.status_code, 200, recruiter_login.text)
+        recruiter_headers = {"Authorization": f"Bearer {recruiter_login.json()['access_token']}"}
+
+        forbidden = self.client.post("/api/hr-accounts", json={
+            "display_name": "Another Recruiter", "email": "another@example.com",
+            "password": "another-long-password",
+        }, headers=recruiter_headers)
+        self.assertEqual(forbidden.status_code, 403)
+
+        candidate = self.client.post("/api/resumes", data=self._fields(), headers=admin_headers)
+        self.assertEqual(candidate.status_code, 200, candidate.text)
+        fields = self._fields(remarks="Updated by recruiter")
+        updated = self.client.put(
+            f"/api/resumes/{candidate.json()['id']}", data=fields, headers=recruiter_headers,
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        profile_history = self.client.get(
+            f"/api/resumes/{candidate.json()['id']}/activity", headers=admin_headers,
+        )
+        self.assertEqual(profile_history.status_code, 200, profile_history.text)
+        self.assertEqual(profile_history.json()[0]["actor_name"], "New Recruiter")
+        self.assertEqual(profile_history.json()[0]["actor_email"], "recruiter@example.com")
+        activity = self.client.get("/api/activity", headers=admin_headers)
+        self.assertTrue(any(record["actor_name"] == "New Recruiter" for record in activity.json()))
+
+    def test_public_registration_creates_non_admin_account(self):
+        registration = {
+            "display_name": "Public Recruiter",
+            "email": "public-recruiter@example.com",
+            "password": "1234",
+        }
+        created = self.client.post("/api/auth/register", json=registration)
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertFalse(created.json()["is_admin"])
+        self.assertTrue(created.json()["access_token"])
+
+        headers = {"Authorization": f"Bearer {created.json()['access_token']}"}
+        self.assertEqual(self.client.get("/api/account/profile", headers=headers).json()["name"], "Public Recruiter")
+        self.assertEqual(self.client.get("/api/hr-accounts", headers=headers).status_code, 403)
+        self.assertEqual(self.client.post("/api/auth/login", json={
+            "username": "Public Recruiter", "email": registration["email"], "password": "1234",
+        }).status_code, 200)
+        activity = self.client.get("/api/activity", headers=headers)
+        self.assertEqual(activity.json()[0]["actor_name"], "Public Recruiter")
+        self.assertEqual(self.client.post("/api/auth/register", json=registration).status_code, 409)
+        self.assertEqual(self.client.post("/api/auth/register", json={
+            **registration, "email": "short-password@example.com", "password": "123",
+        }).status_code, 422)
 
 
 if __name__ == "__main__":

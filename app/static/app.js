@@ -76,17 +76,61 @@
   function setUser(user) {
     state.user = user; $("user-name").textContent = user.name;
     $("user-avatar").textContent = user.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+    $("manage-accounts-menu-item").classList.toggle("hidden", !user.is_admin);
   }
   function persistUser(user) {
     setUser(user);
-    storageSet("smarthire_user", JSON.stringify({ name: user.name, email: user.email }));
+    storageSet("smarthire_user", JSON.stringify({ name: user.name, email: user.email, is_admin: user.is_admin }));
   }
-  async function login(email, password) {
-    const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
+  async function login(username, email, password) {
+    const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, email, password }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.detail || "Unable to sign in.");
     state.token = result.access_token; storageSet("smarthire_token", state.token);
-    persistUser({ name: result.name, email: result.email }); showApp(); await refreshCandidates(); toast(`Welcome, ${result.name}.`);
+    persistUser({ name: result.name, email: result.email, is_admin: result.is_admin }); showApp(); await refreshCandidates(); toast(`Welcome, ${result.name}.`);
+  }
+  function showRegistrationView(showRegistration) {
+    $("login-title").textContent = showRegistration ? "Create your account" : "Welcome back";
+    $("login-subtitle").textContent = showRegistration ? "Create an HR account to access SmartHire." : "Sign in to your HR workspace.";
+    $("login-form").classList.toggle("hidden", showRegistration);
+    $("login-register-prompt").classList.toggle("hidden", showRegistration);
+    $("registration-form").classList.toggle("hidden", !showRegistration);
+    $("registration-error").classList.add("hidden");
+    $("login-error").classList.add("hidden");
+  }
+  async function registerAccount(event) {
+    event.preventDefault();
+    const error = $("registration-error");
+    if ($("register-password").value !== $("register-password-confirm").value) {
+      error.textContent = "Passwords do not match.";
+      error.classList.remove("hidden");
+      return;
+    }
+    const button = $("registration-form").querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const result = await api("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          display_name: $("register-name").value,
+          email: $("register-email").value,
+          password: $("register-password").value,
+        }),
+      });
+      state.token = result.access_token;
+      storageSet("smarthire_token", state.token);
+      persistUser({ name: result.name, email: result.email, is_admin: result.is_admin });
+      showApp();
+      await refreshCandidates();
+      $("registration-form").reset();
+      toast(`Welcome to SmartHire, ${result.name}.`);
+    } catch (registrationError) {
+      error.textContent = registrationError.message;
+      error.classList.remove("hidden");
+    } finally {
+      button.disabled = false;
+    }
   }
   function logout(notify = true) {
     state.token = null; state.user = null; state.candidates = []; state.visibleCandidates = [];
@@ -97,7 +141,7 @@
     document.body.style.overflow = "";
     $("account-menu").classList.add("hidden"); $("account-menu-trigger").setAttribute("aria-expanded", "false");
     storageRemove("smarthire_token"); storageRemove("smarthire_user");
-    $("login-password").value = ""; $("login-error").classList.add("hidden"); clearForm(); showLogin();
+    $("login-password").value = ""; $("login-name").value = ""; $("registration-form").reset(); $("login-error").classList.add("hidden"); clearForm(); showLogin();
     if (notify) toast("You have been signed out.");
   }
   function optionsFor(select, entries, placeholder, includeRoles = false) {
@@ -159,7 +203,7 @@
       $("candidate-grid").innerHTML = candidates.map(candidateCard).join("");
       $("empty-state").classList.toggle("hidden", candidates.length !== 0);
       $("candidate-grid").classList.toggle("hidden", candidates.length === 0);
-      $("export-csv").disabled = candidates.length === 0;
+      $("export-excel").disabled = candidates.length === 0;
     } catch (error) { toast(error.message, true); }
   }
   function initials(name) { return String(name || "").trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "C"; }
@@ -172,7 +216,7 @@
     return `<article class="candidate-card" data-status="${safe(candidate.status)}">
       <div class="candidate-top"><span class="candidate-avatar">${safe(initials(candidate.full_name))}</span><div class="candidate-title"><h3>${safe(candidate.full_name)}</h3><span class="candidate-role">${safe(candidate.role)}</span></div>
       <div class="candidate-actions"><span class="format-badge mini">${safe(fileType)}</span><button class="menu-button" type="button" data-menu="${safe(candidate.id)}" aria-label="Candidate actions" aria-expanded="${menuOpen}">⋮</button>
-      ${menuOpen ? `<div class="candidate-menu" role="menu"><button type="button" data-action="edit" data-id="${safe(candidate.id)}">Edit Profile</button><button type="button" data-action="download" data-id="${safe(candidate.id)}">Download Resume</button><button type="button" data-action="whatsapp" data-id="${safe(candidate.id)}">Share via WhatsApp</button><button type="button" data-action="telegram" data-id="${safe(candidate.id)}">Share via Telegram</button><button type="button" data-action="copy" data-id="${safe(candidate.id)}">Copy Profile Link</button><button class="danger-menu-item" type="button" data-action="delete" data-id="${safe(candidate.id)}">Delete Profile</button></div>` : ""}</div></div>
+      ${menuOpen ? `<div class="candidate-menu" role="menu"><button type="button" data-action="edit" data-id="${safe(candidate.id)}">Edit Profile</button><button type="button" data-action="history" data-id="${safe(candidate.id)}">Profile activity history</button><button type="button" data-action="download" data-id="${safe(candidate.id)}">Download Resume</button><button type="button" data-action="whatsapp" data-id="${safe(candidate.id)}">Share resume via WhatsApp</button><button type="button" data-action="telegram" data-id="${safe(candidate.id)}">Share via Telegram</button><button type="button" data-action="copy" data-id="${safe(candidate.id)}">Copy Profile Link</button><button class="danger-menu-item" type="button" data-action="delete" data-id="${safe(candidate.id)}">Delete Profile</button></div>` : ""}</div></div>
       <div class="contact-row"><span>✉ ${safe(candidate.email)}</span><span>☎ ${safe(candidate.phone)}</span><span>⌖ ${safe(candidate.current_location)}</span>${preferredLocations.length ? `<span>◎ ${safe(preferredLocations.join(", "))}</span>` : ""}</div>
       <div class="metric-row"><div class="metric"><span>Experience</span><strong>${safe(candidate.experience)} yrs</strong></div><div class="metric"><span>Current salary</span><strong>${safe(candidate.current_salary || "—")}</strong></div><div class="metric"><span>Expected</span><strong>${safe(candidate.expected_salary || "—")}</strong></div><div class="metric"><span>Notice</span><strong>${safe(candidate.notice_period || "—")}</strong></div></div>
       <div class="education-line"><strong>Education</strong> · ${safe(candidate.education)}</div>
@@ -195,28 +239,30 @@
     $("tab-upload").classList.toggle("active", !viewing); $("tab-view").classList.toggle("active", viewing);
     $("page-title").textContent = viewing ? "Candidate profiles" : "Add a candidate";
     if (viewing) renderCandidates();
-    else $("export-csv").disabled = true;
+    else $("export-excel").disabled = true;
   }
-  function exportCsv() {
-    const columns = [
-      ["Name", "full_name"], ["Email", "email"], ["Phone", "phone"], ["Job role", "role"],
-      ["Current location", "current_location"], ["Preferred location 1", "preferred_location"],
-      ["Preferred location 2", "preferred_location_2"], ["Preferred location 3", "preferred_location_3"],
-      ["Experience", "experience"], ["Notice period", "notice_period"], ["Current salary", "current_salary"],
-      ["Expected salary", "expected_salary"], ["Education", "education"], ["Skills", "skills"],
-      ["Status", "status"], ["Profile date", "profile_date"], ["Remarks", "remarks"], ["Feedback", "feedback"],
-      ["Resume file", "file_name"],
-    ];
-    const escapeCsv = (value) => {
-      const text = String(value ?? "");
-      const safeText = /^[\t\r\n ]*[=+\-@]/.test(text) ? `'${text}` : text;
-      return `"${safeText.replace(/"/g, '""')}"`;
-    };
-    const csv = [columns.map(([label]) => escapeCsv(label)).join(","), ...state.visibleCandidates.map((candidate) => columns.map(([, key]) => escapeCsv(candidate[key])).join(","))].join("\r\n");
-    const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
-    const anchor = document.createElement("a"); anchor.href = url; anchor.download = "smarthire-candidates.csv"; document.body.append(anchor); anchor.click(); anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast(`Exported ${state.visibleCandidates.length} candidate${state.visibleCandidates.length === 1 ? "" : "s"}.`);
+  async function exportExcel() {
+    try {
+      const headers = new Headers();
+      if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+      const response = await fetch(`/api/resumes/export?${filterQuery()}`, { headers });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        throw new Error(payload?.detail || "Unable to export candidate profiles.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.rel = "noopener";
+      anchor.download = "smarthire-candidates.xlsx";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`Exported ${state.visibleCandidates.length} candidate${state.visibleCandidates.length === 1 ? "" : "s"}.`);
+    } catch (error) {
+      toast(error.message, true);
+    }
   }
   async function updateCandidateStatus(select) {
     const candidate = state.candidates.find((item) => item.id === select.dataset.cardStatus);
@@ -251,18 +297,81 @@
     $("settings-modal").classList.add("hidden");
     syncModalLock();
   }
+  function activityEntries(records) {
+    return records.length ? records.map((record) => `<article class="activity-entry"><span class="activity-dot"></span><div><p>${safe(record.summary)}</p><small>${safe(record.actor_name)} · ${safe(record.actor_email)}</small><time>${safe(new Date(record.created_at).toLocaleString())}</time></div></article>`).join("") : `<p class="activity-empty">No activity recorded yet.</p>`;
+  }
   async function openActivity() {
     $("account-menu").classList.add("hidden");
     $("account-menu-trigger").setAttribute("aria-expanded", "false");
     $("activity-modal").classList.remove("hidden"); $("activity-list").innerHTML = `<p class="activity-empty">Loading activity…</p>`; syncModalLock();
     try {
       const records = await api("/api/activity?limit=100");
-      $("activity-list").innerHTML = records.length ? records.map((record) => `<article class="activity-entry"><span class="activity-dot"></span><div><p>${safe(record.summary)}</p><time>${safe(new Date(record.created_at).toLocaleString())}</time></div></article>`).join("") : `<p class="activity-empty">No activity recorded yet.</p>`;
+      $("activity-list").innerHTML = activityEntries(records);
     } catch (error) { $("activity-list").textContent = error.message; toast(error.message, true); }
   }
   function closeActivity() {
     $("activity-modal").classList.add("hidden");
     syncModalLock();
+  }
+  async function openCandidateHistory(candidate) {
+    $("candidate-history-title").textContent = `Activity: ${candidate.full_name}`;
+    $("candidate-history-subtitle").textContent = "HR account activity for this candidate profile";
+    $("candidate-history-modal").classList.remove("hidden");
+    $("candidate-history-list").innerHTML = `<p class="activity-empty">Loading activity…</p>`;
+    syncModalLock();
+    try {
+      const records = await api(`/api/resumes/${encodeURIComponent(candidate.id)}/activity`);
+      $("candidate-history-list").innerHTML = activityEntries(records);
+    } catch (error) {
+      $("candidate-history-list").textContent = error.message;
+      toast(error.message, true);
+    }
+  }
+  function closeCandidateHistory() {
+    $("candidate-history-modal").classList.add("hidden");
+    syncModalLock();
+  }
+  async function openAccounts() {
+    $("account-menu").classList.add("hidden");
+    $("account-menu-trigger").setAttribute("aria-expanded", "false");
+    $("accounts-modal").classList.remove("hidden");
+    $("hr-account-list").innerHTML = `<p class="activity-empty">Loading accounts…</p>`;
+    syncModalLock();
+    try {
+      const accounts = await api("/api/hr-accounts");
+      $("hr-account-list").innerHTML = accounts.length ? accounts.map((account) => `<article class="activity-entry"><span class="activity-dot"></span><div><p>${safe(account.name)}${account.is_admin ? " · Administrator" : " · HR"}</p><small>${safe(account.email)}</small></div></article>`).join("") : `<p class="activity-empty">No HR accounts found.</p>`;
+    } catch (error) {
+      $("hr-account-list").textContent = error.message;
+      toast(error.message, true);
+    }
+  }
+  function closeAccounts() {
+    $("accounts-modal").classList.add("hidden");
+    syncModalLock();
+  }
+  async function createHRAccount(event) {
+    event.preventDefault();
+    const form = $("create-account-form");
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const account = await api("/api/hr-accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          display_name: $("new-account-name").value,
+          email: $("new-account-email").value,
+          password: $("new-account-password").value,
+        }),
+      });
+      form.reset();
+      toast(`Created HR account for ${account.name}.`);
+      await openAccounts();
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
   }
   async function saveAccountProfile(event) {
     event.preventDefault();
@@ -379,6 +488,19 @@
     const preferredLocations = [candidate.preferred_location, candidate.preferred_location_2, candidate.preferred_location_3].filter(Boolean);
     return `${candidate.full_name} — ${candidate.role}\nExperience: ${candidate.experience} years\nLocation: ${candidate.current_location}${preferredLocations.length ? ` (preferred: ${preferredLocations.join(", ")})` : ""}\nEducation: ${candidate.education}\nStatus: ${STATUS_LABEL[candidate.status] || "Select"}`;
   }
+  function whatsappCandidateSummary(candidate) {
+    const preferredLocations = [candidate.preferred_location, candidate.preferred_location_2, candidate.preferred_location_3].filter(Boolean);
+    return [
+      "*CANDIDATE PROFILE*",
+      "",
+      `*Name:* ${candidate.full_name}`,
+      `*Position:* ${candidate.role}`,
+      `*Experience:* ${candidate.experience} years`,
+      `*Current location:* ${candidate.current_location}`,
+      ...(preferredLocations.length ? [`*Preferred location${preferredLocations.length > 1 ? "s" : ""}:* ${preferredLocations.join(", ")}`] : []),
+      `*Education:* ${candidate.education}`,
+    ].join("\n");
+  }
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); }
     catch {
@@ -390,14 +512,15 @@
     const candidate = state.candidates.find((item) => item.id === id); if (!candidate) return;
     state.menuId = null; renderCandidates();
     if (action === "edit") { populateForm(candidate); return; }
+    if (action === "history") { await openCandidateHistory(candidate); return; }
     if (action === "delete") { openDeleteConfirmation(candidate); return; }
     if (action === "download") { await downloadResume(candidate); return; }
     const summary = candidateSummary(candidate); const link = `${location.origin}${location.pathname}#profile=${encodeURIComponent(candidate.id)}`;
-    if (action === "whatsapp") window.open(`https://wa.me/?text=${encodeURIComponent(`${summary}\n\n${link}`)}`, "_blank", "noopener,noreferrer");
+    if (action === "whatsapp") { await shareResumeOnWhatsApp(candidate); return; }
     if (action === "telegram") window.open(`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(summary)}`, "_blank", "noopener,noreferrer");
     if (action === "copy") { try { await copyText(link); toast("Profile link copied."); } catch (error) { toast(error.message, true); } }
   }
-  async function fileUrl(candidate, download = false) {
+  async function fileBlob(candidate, download = false) {
     const headers = new Headers();
     if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
     const response = await fetch(`/api/resumes/${encodeURIComponent(candidate.id)}/file${download ? "?download=true" : ""}`, { headers });
@@ -406,12 +529,50 @@
       const payload = await response.json().catch(() => null);
       throw new Error(payload?.detail || "Unable to load the resume file.");
     }
-    return URL.createObjectURL(await response.blob());
+    return response.blob();
+  }
+  async function fileUrl(candidate, download = false) {
+    return URL.createObjectURL(await fileBlob(candidate, download));
   }
   async function downloadResume(candidate) {
     if (!candidate.has_file) { toast("No resume file is attached.", true); return; }
     try { const url = await fileUrl(candidate, true); const anchor = document.createElement("a"); anchor.href = url; anchor.rel = "noopener"; anchor.download = candidate.file_name || "resume"; document.body.append(anchor); anchor.click(); anchor.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
     catch (error) { toast(error.message, true); }
+  }
+  async function shareResumeOnWhatsApp(candidate) {
+    const text = whatsappCandidateSummary(candidate);
+    if (!candidate.has_file) {
+      window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+      toast("No resume is attached; shared the candidate summary only.", true);
+      return;
+    }
+    let blob;
+    try { blob = await fileBlob(candidate); }
+    catch (error) { toast(error.message, true); return; }
+    if (typeof File !== "undefined" && navigator.share) {
+      const file = new File([blob], candidate.file_name || "resume", {
+        type: candidate.file_mime || blob.type || "application/octet-stream",
+      });
+      try {
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], text, title: `${candidate.full_name} resume` });
+          return;
+        }
+      } catch (error) {
+        if (error.name === "AbortError") return;
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.rel = "noopener";
+    anchor.download = candidate.file_name || "resume";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+    toast("Resume downloaded. Attach it to the WhatsApp message.");
   }
   function summarySheet(candidate) {
     const skills = String(candidate.skills || "").split(",").map((skill) => skill.trim()).filter(Boolean);
@@ -465,7 +626,10 @@
     let timer; return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), delay); };
   }
   function wireEvents() {
-    $("login-form").addEventListener("submit", async (event) => { event.preventDefault(); $("login-error").classList.add("hidden"); const button = event.submitter; if (button) button.disabled = true; try { await login($("login-email").value, $("login-password").value); } catch (error) { $("login-error").textContent = error.message; $("login-error").classList.remove("hidden"); } finally { if (button) button.disabled = false; } });
+    $("login-form").addEventListener("submit", async (event) => { event.preventDefault(); $("login-error").classList.add("hidden"); const button = event.submitter; if (button) button.disabled = true; try { await login($("login-name").value, $("login-email").value, $("login-password").value); } catch (error) { $("login-error").textContent = error.message; $("login-error").classList.remove("hidden"); } finally { if (button) button.disabled = false; } });
+    $("show-registration").addEventListener("click", () => showRegistrationView(true));
+    $("show-login").addEventListener("click", () => showRegistrationView(false));
+    $("registration-form").addEventListener("submit", registerAccount);
     $("account-menu-trigger").addEventListener("click", () => {
       const menu = $("account-menu"); const open = menu.classList.contains("hidden");
       menu.classList.toggle("hidden", !open); $("account-menu-trigger").setAttribute("aria-expanded", String(open));
@@ -484,7 +648,7 @@
       const select = event.target.closest("[data-card-status]");
       if (select) updateCandidateStatus(select);
     });
-    $("export-csv").addEventListener("click", exportCsv);
+    $("export-excel").addEventListener("click", exportExcel);
     $("tab-upload").addEventListener("click", () => switchTab("upload")); $("tab-view").addEventListener("click", () => switchTab("view"));
     $("browse-button").addEventListener("click", (event) => { event.stopPropagation(); $("resume-file").click(); });
     $("dropzone").addEventListener("click", (event) => { if (event.target.id !== "browse-button") $("resume-file").click(); });

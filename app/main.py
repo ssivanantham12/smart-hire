@@ -18,10 +18,12 @@ from typing import Annotated
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel
-from sqlalchemy import JSON, Date, DateTime, Float, ForeignKey, Integer, String, Text, cast, create_engine, func, or_, select, update
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, cast, create_engine, func, or_, select, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -39,6 +41,7 @@ MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "20")) * 1024 * 1024
 APP_PORT = int(os.getenv("APP_PORT", "8000"))
 ALLOWED_EXTENSIONS = {".pdf", ".jpeg", ".jpg", ".png", ".docx"}
 STATUSES = {"select", "hold", "reject", "future"}
+MIN_PASSWORD_LENGTH = 4
 if not 1 <= APP_PORT <= 65535:
     raise RuntimeError("APP_PORT must be between 1 and 65535.")
 
@@ -90,6 +93,7 @@ class HRAccount(Base):
     email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(), default=datetime.now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(), default=datetime.now, onupdate=datetime.now)
 
@@ -106,6 +110,13 @@ class ActivityLog(Base):
 
 
 class LoginRequest(BaseModel):
+    username: str = ""
+    email: str
+    password: str
+
+
+class HRAccountCreateRequest(BaseModel):
+    display_name: str
     email: str
     password: str
 
@@ -174,7 +185,7 @@ def _verify_password(password: str, encoded: str) -> bool:
 
 
 def _account_dict(account: HRAccount) -> dict:
-    return {"id": account.id, "name": account.display_name, "email": account.email}
+    return {"id": account.id, "name": account.display_name, "email": account.email, "is_admin": account.is_admin}
 
 
 def _log_activity(db: Session, account: HRAccount, event_type: str, summary: str, candidate_id: str | None = None) -> None:
@@ -185,12 +196,12 @@ def _record_or_validate_bootstrap_account() -> None:
     with SessionLocal() as db:
         if db.scalar(select(HRAccount.id).limit(1)):
             return
-        if not HR_PASSWORD or len(HR_PASSWORD) < 12:
-            raise RuntimeError("Set HR_PASSWORD to at least 12 characters before the first SmartHire startup.")
+        if not HR_PASSWORD or len(HR_PASSWORD) < MIN_PASSWORD_LENGTH:
+            raise RuntimeError(f"Set HR_PASSWORD to at least {MIN_PASSWORD_LENGTH} characters before the first SmartHire startup.")
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", HR_EMAIL):
             raise RuntimeError("Set a valid HR_EMAIL before the first SmartHire startup.")
         display_name = HR_DISPLAY_NAME.strip() or re.sub(r"[._+-]+", " ", HR_EMAIL.split("@", 1)[0]).strip().title() or "HR User"
-        db.add(HRAccount(display_name=display_name, email=HR_EMAIL, password_hash=_hash_password(HR_PASSWORD)))
+        db.add(HRAccount(display_name=display_name, email=HR_EMAIL, password_hash=_hash_password(HR_PASSWORD), is_admin=True))
         db.commit()
 
 
@@ -209,6 +220,12 @@ def current_user(
     account = db.get(HRAccount, account_id)
     if account is None or account.token_version != token_version:
         raise HTTPException(status_code=401, detail="Your session has expired. Please sign in again.")
+    return account
+
+
+def admin_user(account: Annotated[HRAccount, Depends(current_user)]) -> HRAccount:
+    if not account.is_admin:
+        raise HTTPException(status_code=403, detail="Only an HR administrator can manage HR accounts.")
     return account
 
 
@@ -382,9 +399,69 @@ def login(payload: LoginRequest, db: Annotated[Session, Depends(get_db)]):
     email = payload.email.strip().lower()
     password = payload.password
     account = db.scalar(select(HRAccount).where(func.lower(HRAccount.email) == email))
-    if account is None or not _verify_password(password, account.password_hash):
-        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    if (
+        account is None
+        or (payload.username.strip() and account.display_name.casefold() != payload.username.strip().casefold())
+        or not _verify_password(password, account.password_hash)
+    ):
+        raise HTTPException(status_code=401, detail="Name, email, or password is incorrect.")
     return {"access_token": _create_token(account), "token_type": "bearer", **_account_dict(account)}
+
+
+def _new_hr_account(db: Session, payload: HRAccountCreateRequest) -> HRAccount:
+    display_name = payload.display_name.strip()
+    email = payload.email.strip().lower()
+    if not display_name or len(display_name) > 100:
+        raise HTTPException(status_code=422, detail="Name must contain 1–100 characters.")
+    if len(email) > 255 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(status_code=422, detail="Enter a valid Gmail/email address.")
+    if len(payload.password) < MIN_PASSWORD_LENGTH or len(payload.password) > 1024:
+        raise HTTPException(status_code=422, detail=f"Password must contain at least {MIN_PASSWORD_LENGTH} characters.")
+    if db.scalar(select(HRAccount.id).where(func.lower(HRAccount.email) == email)):
+        raise HTTPException(status_code=409, detail="That email address already has an HR account.")
+    new_account = HRAccount(
+        display_name=display_name,
+        email=email,
+        password_hash=_hash_password(payload.password),
+        is_admin=False,
+    )
+    db.add(new_account)
+    return new_account
+
+
+@app.post("/api/auth/register", status_code=201)
+def register_hr_account(
+    payload: HRAccountCreateRequest,
+    db: Annotated[Session, Depends(get_db)],
+):
+    new_account = _new_hr_account(db, payload)
+    db.flush()
+    _log_activity(db, new_account, "account.registered", f"Registered HR account for {new_account.display_name}.")
+    db.commit()
+    db.refresh(new_account)
+    return {"access_token": _create_token(new_account), "token_type": "bearer", **_account_dict(new_account)}
+
+
+@app.get("/api/hr-accounts")
+def list_hr_accounts(
+    _: Annotated[HRAccount, Depends(admin_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    accounts = db.scalars(select(HRAccount).order_by(HRAccount.display_name)).all()
+    return [_account_dict(account) for account in accounts]
+
+
+@app.post("/api/hr-accounts", status_code=201)
+def create_hr_account(
+    payload: HRAccountCreateRequest,
+    account: Annotated[HRAccount, Depends(admin_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    new_account = _new_hr_account(db, payload)
+    _log_activity(db, account, "account.created", f"Created HR account for {new_account.display_name} ({new_account.email}).")
+    db.commit()
+    db.refresh(new_account)
+    return _account_dict(new_account)
 
 
 @app.get("/api/account/profile")
@@ -423,8 +500,8 @@ def update_account_password(
 ):
     if not _verify_password(payload.current_password, account.password_hash):
         raise HTTPException(status_code=401, detail="Current password is incorrect.")
-    if len(payload.new_password) < 12 or len(payload.new_password) > 1024:
-        raise HTTPException(status_code=422, detail="New password must contain at least 12 characters.")
+    if len(payload.new_password) < MIN_PASSWORD_LENGTH or len(payload.new_password) > 1024:
+        raise HTTPException(status_code=422, detail=f"New password must contain at least {MIN_PASSWORD_LENGTH} characters.")
     if hmac.compare_digest(payload.current_password, payload.new_password):
         raise HTTPException(status_code=422, detail="Choose a password different from the current password.")
     account.password_hash = _hash_password(payload.new_password)
@@ -441,10 +518,43 @@ def list_activity(
     db: Annotated[Session, Depends(get_db)],
     limit: int = Query(default=50, ge=1, le=100),
 ):
-    records = db.scalars(select(ActivityLog).order_by(ActivityLog.created_at.desc()).limit(limit)).all()
+    records = db.execute(
+        select(ActivityLog, HRAccount.display_name, HRAccount.email)
+        .join(HRAccount, HRAccount.id == ActivityLog.actor_id)
+        .order_by(ActivityLog.created_at.desc())
+        .limit(limit)
+    ).all()
     return [
-        {"id": record.id, "event_type": record.event_type, "summary": record.summary, "created_at": record.created_at.isoformat()}
-        for record in records
+        {
+            "id": record.id, "event_type": record.event_type, "summary": record.summary,
+            "created_at": record.created_at.isoformat(), "actor_name": actor_name, "actor_email": actor_email,
+        }
+        for record, actor_name, actor_email in records
+    ]
+
+
+@app.get("/api/resumes/{candidate_id}/activity")
+def list_candidate_activity(
+    candidate_id: str,
+    _: Annotated[HRAccount, Depends(current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    if db.get(Candidate, candidate_id) is None:
+        raise HTTPException(status_code=404, detail="Candidate profile not found.")
+    records = db.execute(
+        select(ActivityLog, HRAccount.display_name, HRAccount.email)
+        .join(HRAccount, HRAccount.id == ActivityLog.actor_id)
+        .where(ActivityLog.candidate_id == candidate_id)
+        .order_by(ActivityLog.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [
+        {
+            "id": record.id, "event_type": record.event_type, "summary": record.summary,
+            "created_at": record.created_at.isoformat(), "actor_name": actor_name, "actor_email": actor_email,
+        }
+        for record, actor_name, actor_email in records
     ]
 
 
@@ -500,6 +610,80 @@ def list_candidates(
         query = query.where(Candidate.profile_date >= start, Candidate.profile_date < end)
     rows = db.scalars(query.order_by(Candidate.profile_date.desc(), Candidate.created_at.desc())).all()
     return [_candidate_dict(candidate) for candidate in rows]
+
+
+@app.get("/api/resumes/export")
+def export_candidates(
+    account: Annotated[HRAccount, Depends(current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    q: str = "", location: str = "", preferred_location: str = "", role: str = "",
+    exp_min: float | None = None, exp_max: float | None = None,
+    status: str = "", date_filter: date | None = Query(default=None, alias="date"),
+    month: str = "",
+):
+    candidates = list_candidates(
+        account, db, q=q, location=location, preferred_location=preferred_location,
+        role=role, exp_min=exp_min, exp_max=exp_max, status=status,
+        date_filter=date_filter, month=month,
+    )
+    columns = [
+        ("Name", "full_name"), ("Email", "email"), ("Phone", "phone"), ("Job role", "role"),
+        ("Current location", "current_location"), ("Preferred location 1", "preferred_location"),
+        ("Preferred location 2", "preferred_location_2"), ("Preferred location 3", "preferred_location_3"),
+        ("Experience", "experience"), ("Notice period", "notice_period"), ("Current salary", "current_salary"),
+        ("Expected salary", "expected_salary"), ("Education", "education"), ("Skills", "skills"),
+        ("Status", "status"), ("Profile date", "profile_date"), ("Remarks", "remarks"), ("Feedback", "feedback"),
+    ]
+    status_styles = {
+        "select": ("10B981", "FFFFFF"),
+        "hold": ("F59E0B", "422006"),
+        "reject": ("F43F5E", "FFFFFF"),
+        "future": ("38BDF8", "082F49"),
+    }
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Candidates"
+    sheet.append([label for label, _ in columns])
+    for cell in sheet[1]:
+        cell.fill = PatternFill(fill_type="solid", fgColor="172033")
+        cell.font = Font(color="FFFFFF", bold=True)
+        cell.alignment = Alignment(vertical="center")
+    status_column = next(index for index, (label, _) in enumerate(columns, start=1) if label == "Status")
+    status_labels = {"select": "Select", "hold": "Hold", "reject": "Reject", "future": "Consider in Future"}
+    for candidate in candidates:
+        row_values = []
+        for _, field in columns:
+            value = candidate.get(field)
+            if field == "profile_date" and value:
+                value = date.fromisoformat(value)
+            elif field == "status":
+                value = status_labels.get(value, value)
+            row_values.append(value)
+        sheet.append(row_values)
+        for cell in sheet[sheet.max_row]:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+        status_value = candidate.get("status")
+        if status_value in status_styles:
+            fill_color, font_color = status_styles[status_value]
+            status_cell = sheet.cell(row=sheet.max_row, column=status_column)
+            status_cell.fill = PatternFill(fill_type="solid", fgColor=fill_color)
+            status_cell.font = Font(color=font_color, bold=True)
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    for column_cells in sheet.columns:
+        column_letter = column_cells[0].column_letter
+        max_width = max(len(str(cell.value or "")) for cell in column_cells)
+        sheet.column_dimensions[column_letter].width = min(max(max_width + 2, 14), 40)
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="smarthire-candidates.xlsx"'},
+    )
 
 
 def _normalized_phone(phone: str) -> str:
@@ -630,7 +814,11 @@ def bulk_update_status(
         raise HTTPException(status_code=404, detail="One or more selected candidate profiles could not be found.")
     for candidate in candidates:
         candidate.status = payload.status
-    _log_activity(db, account, "candidate.bulk_status", f"Changed status to {payload.status} for {len(candidates)} candidate profiles.")
+        _log_activity(
+            db, account, "candidate.status",
+            f"Changed status to {payload.status} for {candidate.full_name}.",
+            candidate.id,
+        )
     db.commit()
     return {"updated": len(candidates), "status": payload.status}
 
