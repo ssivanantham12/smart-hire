@@ -184,6 +184,7 @@
     const params = new URLSearchParams(); const q = $("search-filter").value.trim();
     if (q) params.set("q", q); if ($("location-filter").value) params.set("location", $("location-filter").value);
     if ($("preferred-location-filter").value) params.set("preferred_location", $("preferred-location-filter").value);
+    if ($("identity-filter").value.trim()) params.set("identity_number", $("identity-filter").value.trim());
     if ($("role-filter").value) params.set("role", $("role-filter").value);
     const exp = $("experience-filter").value;
     if (exp === "0-2") { params.set("exp_min", "0"); params.set("exp_max", "2"); }
@@ -207,6 +208,10 @@
     } catch (error) { toast(error.message, true); }
   }
   function initials(name) { return String(name || "").trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "C"; }
+  function maskedIdentityNumber(value) {
+    const identity = String(value || "");
+    return identity.length > 4 ? `${"•".repeat(identity.length - 4)}${identity.slice(-4)}` : "•".repeat(identity.length);
+  }
   function formatDate(value) { if (!value) return "—"; const d = new Date(`${value}T00:00:00`); return Number.isNaN(d.valueOf()) ? value : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); }
   function candidateCard(candidate) {
     const fileType = FILE_TYPES.includes(candidate.file_type) ? candidate.file_type : "MANUAL";
@@ -217,7 +222,7 @@
       <div class="candidate-top"><span class="candidate-avatar">${safe(initials(candidate.full_name))}</span><div class="candidate-title"><h3>${safe(candidate.full_name)}</h3><span class="candidate-role">${safe(candidate.role)}</span></div>
       <div class="candidate-actions"><span class="format-badge mini">${safe(fileType)}</span><button class="menu-button" type="button" data-menu="${safe(candidate.id)}" aria-label="Candidate actions" aria-expanded="${menuOpen}">⋮</button>
       ${menuOpen ? `<div class="candidate-menu" role="menu"><button type="button" data-action="edit" data-id="${safe(candidate.id)}">Edit Profile</button><button type="button" data-action="history" data-id="${safe(candidate.id)}">Profile activity history</button><button type="button" data-action="download" data-id="${safe(candidate.id)}">Download Resume</button><button type="button" data-action="whatsapp" data-id="${safe(candidate.id)}">Share resume via WhatsApp</button><button type="button" data-action="telegram" data-id="${safe(candidate.id)}">Share via Telegram</button><button type="button" data-action="copy" data-id="${safe(candidate.id)}">Copy Profile Link</button><button class="danger-menu-item" type="button" data-action="delete" data-id="${safe(candidate.id)}">Delete Profile</button></div>` : ""}</div></div>
-      <div class="contact-row"><span>✉ ${safe(candidate.email)}</span><span>☎ ${safe(candidate.phone)}</span><span>⌖ ${safe(candidate.current_location)}</span>${preferredLocations.length ? `<span>◎ ${safe(preferredLocations.join(", "))}</span>` : ""}</div>
+      <div class="contact-row"><span>✉ ${safe(candidate.email)}</span><span>☎ ${safe(candidate.phone)}</span><span>⌖ ${safe(candidate.current_location)}</span>${preferredLocations.length ? `<span>◎ ${safe(preferredLocations.join(", "))}</span>` : ""}${candidate.identity_number ? `<span>Candidate ID: ${safe(maskedIdentityNumber(candidate.identity_number))}</span>` : ""}</div>
       <div class="metric-row"><div class="metric"><span>Experience</span><strong>${safe(candidate.experience)} yrs</strong></div><div class="metric"><span>Current salary</span><strong>${safe(candidate.current_salary || "—")}</strong></div><div class="metric"><span>Expected</span><strong>${safe(candidate.expected_salary || "—")}</strong></div><div class="metric"><span>Notice</span><strong>${safe(candidate.notice_period || "—")}</strong></div></div>
       <div class="education-line"><strong>Education</strong> · ${safe(candidate.education)}</div>
       ${skills.length ? `<div class="skills-row">${skills.map((skill) => `<span class="skill-chip">${safe(skill)}</span>`).join("")}</div>` : ""}
@@ -474,6 +479,14 @@
       return;
     }
     $("phone").setCustomValidity("");
+    const identityNumber = $("identity_number").value.replace(/[\s-]+/g, "");
+    if (!identityNumber) {
+      $("identity_number").setCustomValidity("PAN / Aadhaar number is required.");
+      $("identity_number").reportValidity();
+      $("identity_number").focus();
+      return;
+    }
+    $("identity_number").setCustomValidity("");
     const button = $("save-button"); button.disabled = true;
     try {
       const endpoint = state.editingId ? `/api/resumes/${encodeURIComponent(state.editingId)}` : "/api/resumes";
@@ -498,6 +511,8 @@
       `*Experience:* ${candidate.experience} years`,
       `*Current location:* ${candidate.current_location}`,
       ...(preferredLocations.length ? [`*Preferred location${preferredLocations.length > 1 ? "s" : ""}:* ${preferredLocations.join(", ")}`] : []),
+      `*Current salary:* ${candidate.current_salary || "—"}`,
+      `*Expected salary:* ${candidate.expected_salary || "—"}`,
       `*Education:* ${candidate.education}`,
     ].join("\n");
   }
@@ -578,7 +593,7 @@
     const skills = String(candidate.skills || "").split(",").map((skill) => skill.trim()).filter(Boolean);
     const preferredLocations = [candidate.preferred_location, candidate.preferred_location_2, candidate.preferred_location_3].filter(Boolean);
     return `<article class="summary-sheet"><p class="eyebrow">CANDIDATE PROFILE</p><h1>${safe(candidate.full_name)}</h1><span class="summary-role">${safe(candidate.role)}</span>
-      <div class="summary-meta"><span><strong>Email</strong><br>${safe(candidate.email)}</span><span><strong>Phone</strong><br>${safe(candidate.phone)}</span><span><strong>Current location</strong><br>${safe(candidate.current_location)}</span><span><strong>Preferred locations</strong><br>${safe(preferredLocations.join(", ") || "—")}</span><span><strong>Experience</strong><br>${safe(candidate.experience)} years</span><span><strong>Profile status</strong><br>${safe(STATUS_LABEL[candidate.status])}</span><span><strong>Current salary</strong><br>${safe(candidate.current_salary || "—")}</span><span><strong>Expected salary</strong><br>${safe(candidate.expected_salary || "—")}</span><span><strong>Notice period</strong><br>${safe(candidate.notice_period || "—")}</span><span><strong>Profile date</strong><br>${safe(formatDate(candidate.profile_date))}</span></div>
+      <div class="summary-meta"><span><strong>Email</strong><br>${safe(candidate.email)}</span><span><strong>Phone</strong><br>${safe(candidate.phone)}</span>${candidate.identity_number ? `<span><strong>PAN / Aadhaar</strong><br>${safe(maskedIdentityNumber(candidate.identity_number))}</span>` : ""}<span><strong>Current location</strong><br>${safe(candidate.current_location)}</span><span><strong>Preferred locations</strong><br>${safe(preferredLocations.join(", ") || "—")}</span><span><strong>Experience</strong><br>${safe(candidate.experience)} years</span><span><strong>Profile status</strong><br>${safe(STATUS_LABEL[candidate.status])}</span><span><strong>Current salary</strong><br>${safe(candidate.current_salary || "—")}</span><span><strong>Expected salary</strong><br>${safe(candidate.expected_salary || "—")}</span><span><strong>Notice period</strong><br>${safe(candidate.notice_period || "—")}</span><span><strong>Profile date</strong><br>${safe(formatDate(candidate.profile_date))}</span></div>
       <h2>Education</h2><p>${safe(candidate.education)}</p>${skills.length ? `<h2>Skills</h2><p>${skills.map(safe).join(" · ")}</p>` : ""}${candidate.remarks ? `<h2>Remarks</h2><p>${safe(candidate.remarks)}</p>` : ""}${candidate.feedback ? `<h2>Feedback</h2><p>${safe(candidate.feedback)}</p>` : ""}</article>`;
   }
   async function openResume(candidate) {
@@ -676,10 +691,10 @@
     });
     $("update-existing-button").addEventListener("click", () => { const candidate = state.candidates.find((item) => item.id === state.duplicateId); if (candidate) populateForm(candidate); });
     const updateFilters = debounce(renderCandidates);
-    ["search-filter", "location-filter", "preferred-location-filter", "role-filter", "experience-filter", "date-filter", "month-filter"].forEach((id) => $(id).addEventListener(id === "search-filter" ? "input" : "change", updateFilters));
+    ["search-filter", "location-filter", "preferred-location-filter", "identity-filter", "role-filter", "experience-filter", "date-filter", "month-filter"].forEach((id) => $(id).addEventListener(["search-filter", "identity-filter"].includes(id) ? "input" : "change", updateFilters));
     document.querySelectorAll("[data-date-mode]").forEach((button) => button.addEventListener("click", () => setDateMode(button.dataset.dateMode)));
     document.querySelectorAll("[data-status-filter]").forEach((button) => button.addEventListener("click", () => { state.filterStatus = button.dataset.statusFilter; document.querySelectorAll("[data-status-filter]").forEach((pill) => pill.classList.toggle("active", pill === button)); renderCandidates(); }));
-    $("reset-filters").addEventListener("click", () => { $("search-filter").value = ""; $("location-filter").value = ""; $("preferred-location-filter").value = ""; $("role-filter").value = ""; $("experience-filter").value = ""; $("date-filter").value = ""; $("month-filter").value = ""; state.filterStatus = ""; document.querySelectorAll("[data-status-filter]").forEach((pill) => pill.classList.toggle("active", pill.dataset.statusFilter === "")); setDateMode("all"); renderCandidates(); });
+    $("reset-filters").addEventListener("click", () => { $("search-filter").value = ""; $("location-filter").value = ""; $("preferred-location-filter").value = ""; $("identity-filter").value = ""; $("role-filter").value = ""; $("experience-filter").value = ""; $("date-filter").value = ""; $("month-filter").value = ""; state.filterStatus = ""; document.querySelectorAll("[data-status-filter]").forEach((pill) => pill.classList.toggle("active", pill.dataset.statusFilter === "")); setDateMode("all"); renderCandidates(); });
     $("empty-upload-button").addEventListener("click", () => switchTab("upload"));
     $("candidate-grid").addEventListener("click", async (event) => {
       const menu = event.target.closest("[data-menu]"); const view = event.target.closest("[data-view]"); const action = event.target.closest("[data-action]");

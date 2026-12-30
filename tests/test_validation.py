@@ -121,10 +121,12 @@ class ApiWorkflowTests(unittest.TestCase):
         cls.upload_directory.cleanup()
 
     def _fields(self, **overrides):
+        email = overrides.get("email", "Taylor@example.com")
         fields = {
-            "full_name": "Taylor Candidate", "email": "Taylor@example.com", "phone": "5551112222",
+            "full_name": "Taylor Candidate", "email": email, "phone": "5551112222",
             "role": "Data Analyst", "current_location": "Austin", "preferred_location": "Remote",
             "preferred_location_2": "Coimbatore", "preferred_location_3": "Chennai",
+            "identity_number": f"TEST-{email.split('@')[0].upper()}",
             "experience": "2.5", "education": "B.S. Mathematics", "skills": "Python, SQL",
             "status": "select", "profile_date": "2026-12-27",
         }
@@ -173,6 +175,54 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertTrue(hold_sheet["O2"].fill.fgColor.rgb.endswith("F59E0B"))
         self.assertEqual(self.client.get("/api/resumes?status=select", headers=headers).json(), [])
         self.assertEqual(len(self.client.get("/api/resumes?status=hold", headers=headers).json()), 1)
+
+    def test_candidate_identity_number_is_required_normalized_unique_and_filterable(self):
+        headers = {"Authorization": f"Bearer {self.token}"}
+        missing = self.client.post(
+            "/api/resumes",
+            data=self._fields(identity_number="   -  "),
+            headers=headers,
+        )
+        self.assertEqual(missing.status_code, 422)
+        self.assertIn("required", missing.json()["detail"])
+
+        first = self.client.post(
+            "/api/resumes",
+            data=self._fields(identity_number=" ab-123  "),
+            headers=headers,
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        first_candidate = first.json()
+        self.assertEqual(first_candidate["identity_number"], "AB123")
+        matches = self.client.get("/api/resumes?identity_number=ab%20123", headers=headers)
+        self.assertEqual([row["id"] for row in matches.json()], [first_candidate["id"]])
+
+        duplicate = self.client.post(
+            "/api/resumes",
+            data=self._fields(full_name="Another Candidate", email="another@example.com", identity_number="AB 123"),
+            headers=headers,
+        )
+        self.assertEqual(duplicate.status_code, 409)
+
+        second = self.client.post(
+            "/api/resumes",
+            data=self._fields(full_name="Another Candidate", email="another@example.com"),
+            headers=headers,
+        )
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(second.json()["identity_number"], "TESTANOTHER")
+        missing_update = self.client.put(
+            f"/api/resumes/{second.json()['id']}",
+            data=self._fields(full_name="Another Candidate", email="another@example.com", identity_number=""),
+            headers=headers,
+        )
+        self.assertEqual(missing_update.status_code, 422)
+        duplicate_update = self.client.put(
+            f"/api/resumes/{second.json()['id']}",
+            data=self._fields(full_name="Another Candidate", email="another@example.com", identity_number="ab123"),
+            headers=headers,
+        )
+        self.assertEqual(duplicate_update.status_code, 409)
 
     def test_authenticated_file_preview_download_replacement_and_removal(self):
         headers = {"Authorization": f"Bearer {self.token}"}
@@ -241,8 +291,9 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertIn('id="login-name"', page.text)
         self.assertIn('id="show-registration"', page.text)
         self.assertIn('id="manage-accounts-menu-item"', page.text)
-        self.assertIn("/app.js?v=20261230-8", page.text)
-        script = self.client.get("/app.js?v=20261230-8")
+        self.assertRegex(page.text, r'<input id="identity_number"[^>]*\brequired(?:\s|>)')
+        self.assertIn("/app.js?v=20261230-10", page.text)
+        script = self.client.get("/app.js?v=20261230-10")
         self.assertEqual(script.status_code, 200)
         self.assertEqual(script.headers["cache-control"], "no-store")
 

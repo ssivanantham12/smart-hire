@@ -23,7 +23,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel
-from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, cast, create_engine, func, or_, select, update
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, cast, create_engine, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -56,11 +57,13 @@ class Base(DeclarativeBase):
 
 class Candidate(Base):
     __tablename__ = "candidates"
+    __table_args__ = (UniqueConstraint("identity_number", name="uq_candidates_identity_number"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     full_name: Mapped[str] = mapped_column(String(160), nullable=False)
     email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     phone: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    identity_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
     role: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     current_location: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     preferred_location: Mapped[str] = mapped_column(String(160), nullable=False, default="")
@@ -319,7 +322,8 @@ def _delete_file(filename: str | None) -> None:
 def _candidate_dict(candidate: Candidate) -> dict:
     return {
         "id": candidate.id, "full_name": candidate.full_name, "email": candidate.email,
-        "phone": candidate.phone, "role": candidate.role, "current_location": candidate.current_location,
+        "phone": candidate.phone, "identity_number": candidate.identity_number,
+        "role": candidate.role, "current_location": candidate.current_location,
         "preferred_location": candidate.preferred_location,
         "preferred_location_2": candidate.preferred_location_2,
         "preferred_location_3": candidate.preferred_location_3,
@@ -334,12 +338,13 @@ def _candidate_dict(candidate: Candidate) -> dict:
 
 def _form_values(
     full_name: str, email: str, phone: str, role: str, current_location: str,
-    preferred_location: str, preferred_location_2: str, preferred_location_3: str,
+    preferred_location: str, preferred_location_2: str, preferred_location_3: str, identity_number: str,
     experience: float, notice_period: str, current_salary: str, expected_salary: str,
     education: str, skills: str, status: str, profile_date: str, remarks: str, feedback: str,
 ) -> dict:
     return {
         "full_name": full_name.strip(), "email": email.strip().lower(), "phone": phone.strip(),
+        "identity_number": _normalize_identity_number(identity_number),
         "role": role.strip(), "current_location": current_location.strip(),
         "preferred_location": preferred_location.strip(),
         "preferred_location_2": preferred_location_2.strip(),
@@ -354,15 +359,34 @@ def _form_values(
 
 def _validate_optional_lengths(values: dict) -> None:
     limits = {
-        "full_name": 160, "preferred_location": 160, "preferred_location_2": 160,
+        "full_name": 160, "identity_number": 32, "preferred_location": 160, "preferred_location_2": 160,
         "preferred_location_3": 160, "notice_period": 100,
         "current_salary": 100, "expected_salary": 100, "education": 240,
         "remarks": 500, "feedback": 3000,
     }
-    if any(len(values[field]) > limit for field, limit in limits.items()):
+    if any(values[field] is not None and len(values[field]) > limit for field, limit in limits.items()):
         raise HTTPException(status_code=422, detail="One or more candidate fields exceed their maximum length.")
     if sum(len(skill) for skill in values["skills"]) > 1200:
         raise HTTPException(status_code=422, detail="Skills exceed the maximum length.")
+
+
+def _normalize_identity_number(identity_number: str) -> str | None:
+    normalized = re.sub(r"[\s-]+", "", identity_number).upper()
+    return normalized or None
+
+
+def _require_identity_number(identity_number: str | None) -> str:
+    if not identity_number:
+        raise HTTPException(status_code=422, detail="PAN/Aadhaar number is required.")
+    return identity_number
+
+
+def _ensure_identity_number_unique(db: Session, identity_number: str, exclude_candidate_id: str | None = None) -> None:
+    query = select(Candidate.id).where(Candidate.identity_number == identity_number)
+    if exclude_candidate_id:
+        query = query.where(Candidate.id != exclude_candidate_id)
+    if db.scalar(query):
+        raise HTTPException(status_code=409, detail="That PAN/Aadhaar number is already assigned to another candidate.")
 
 
 @asynccontextmanager
@@ -562,7 +586,7 @@ def list_candidate_activity(
 def list_candidates(
     _: Annotated[HRAccount, Depends(current_user)],
     db: Annotated[Session, Depends(get_db)],
-    q: str = "", location: str = "", preferred_location: str = "", role: str = "",
+    q: str = "", location: str = "", preferred_location: str = "", identity_number: str = "", role: str = "",
     exp_min: float | None = None, exp_max: float | None = None,
     status: str = "", date_filter: date | None = Query(default=None, alias="date"),
     month: str = "",
@@ -577,6 +601,7 @@ def list_candidates(
             func.lower(Candidate.preferred_location).like(pattern.lower()),
             func.lower(Candidate.preferred_location_2).like(pattern.lower()),
             func.lower(Candidate.preferred_location_3).like(pattern.lower()),
+            func.lower(Candidate.identity_number).like(pattern.lower()),
             func.lower(Candidate.remarks).like(pattern.lower()),
             func.lower(Candidate.feedback).like(pattern.lower()),
             func.lower(cast(Candidate.skills, String)).like(pattern.lower()),
@@ -591,6 +616,9 @@ def list_candidates(
             Candidate.preferred_location_2 == preferred_location,
             Candidate.preferred_location_3 == preferred_location,
         ))
+    normalized_identity_number = _normalize_identity_number(identity_number)
+    if normalized_identity_number:
+        query = query.where(Candidate.identity_number == normalized_identity_number)
     if role:
         query = query.where(Candidate.role == role)
     if exp_min is not None:
@@ -616,13 +644,14 @@ def list_candidates(
 def export_candidates(
     account: Annotated[HRAccount, Depends(current_user)],
     db: Annotated[Session, Depends(get_db)],
-    q: str = "", location: str = "", preferred_location: str = "", role: str = "",
+    q: str = "", location: str = "", preferred_location: str = "", identity_number: str = "", role: str = "",
     exp_min: float | None = None, exp_max: float | None = None,
     status: str = "", date_filter: date | None = Query(default=None, alias="date"),
     month: str = "",
 ):
     candidates = list_candidates(
         account, db, q=q, location=location, preferred_location=preferred_location,
+        identity_number=identity_number,
         role=role, exp_min=exp_min, exp_max=exp_max, status=status,
         date_filter=date_filter, month=month,
     )
@@ -721,6 +750,7 @@ async def create_candidate(
     account: Annotated[HRAccount, Depends(current_user)], db: Annotated[Session, Depends(get_db)],
     full_name: Annotated[str, Form()], email: Annotated[str, Form()], phone: Annotated[str, Form()],
     role: Annotated[str, Form()], current_location: Annotated[str, Form()],
+    identity_number: Annotated[str, Form()],
     preferred_location: Annotated[str, Form()] = "", experience: Annotated[float, Form()] = 0,
     preferred_location_2: Annotated[str, Form()] = "", preferred_location_3: Annotated[str, Form()] = "",
     notice_period: Annotated[str, Form()] = "", current_salary: Annotated[str, Form()] = "",
@@ -731,8 +761,9 @@ async def create_candidate(
 ):
     parsed_date = _validate_profile(full_name, email, phone, role, current_location, experience, education, status, profile_date)
     content, filename, file_type, file_mime, file_size = await _read_attachment(file)
-    values = _form_values(full_name, email, phone, role, current_location, preferred_location, preferred_location_2, preferred_location_3, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
+    values = _form_values(full_name, email, phone, role, current_location, preferred_location, preferred_location_2, preferred_location_3, identity_number, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
     _validate_optional_lengths(values)
+    _ensure_identity_number_unique(db, _require_identity_number(values["identity_number"]))
     saved_filename = None
     try:
         if filename and content is not None:
@@ -745,6 +776,10 @@ async def create_candidate(
         db.commit()
         db.refresh(candidate)
         return _candidate_dict(candidate)
+    except IntegrityError as exc:
+        db.rollback()
+        _delete_file(saved_filename)
+        raise HTTPException(status_code=409, detail="That PAN/Aadhaar number is already assigned to another candidate.") from exc
     except Exception:
         db.rollback()
         _delete_file(saved_filename)
@@ -756,6 +791,7 @@ async def update_candidate(
     candidate_id: str, account: Annotated[HRAccount, Depends(current_user)], db: Annotated[Session, Depends(get_db)],
     full_name: Annotated[str, Form()], email: Annotated[str, Form()], phone: Annotated[str, Form()],
     role: Annotated[str, Form()], current_location: Annotated[str, Form()],
+    identity_number: Annotated[str, Form()],
     preferred_location: Annotated[str, Form()] = "", experience: Annotated[float, Form()] = 0,
     preferred_location_2: Annotated[str, Form()] = "", preferred_location_3: Annotated[str, Form()] = "",
     notice_period: Annotated[str, Form()] = "", current_salary: Annotated[str, Form()] = "",
@@ -770,8 +806,9 @@ async def update_candidate(
         raise HTTPException(status_code=404, detail="Candidate profile not found.")
     parsed_date = _validate_profile(full_name, email, phone, role, current_location, experience, education, status, profile_date)
     content, filename, file_type, file_mime, file_size = await _read_attachment(file)
-    values = _form_values(full_name, email, phone, role, current_location, preferred_location, preferred_location_2, preferred_location_3, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
+    values = _form_values(full_name, email, phone, role, current_location, preferred_location, preferred_location_2, preferred_location_3, identity_number, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
     _validate_optional_lengths(values)
+    _ensure_identity_number_unique(db, _require_identity_number(values["identity_number"]), candidate_id)
     old_path = candidate.file_path
     new_path = None
     try:
@@ -789,6 +826,10 @@ async def update_candidate(
         _log_activity(db, account, "candidate.updated", f"Updated candidate profile: {candidate.full_name}.", candidate.id)
         db.commit()
         db.refresh(candidate)
+    except IntegrityError as exc:
+        db.rollback()
+        _delete_file(new_path)
+        raise HTTPException(status_code=409, detail="That PAN/Aadhaar number is already assigned to another candidate.") from exc
     except Exception:
         db.rollback()
         _delete_file(new_path)
