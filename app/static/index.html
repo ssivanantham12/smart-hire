@@ -4,44 +4,62 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f8fafc">
-  <title>SmartHire — HR Resume Management</title>
+  <title>WondrHire — HR Resume Management</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%23818cf8'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M32 4 56 28 32 60 8 28Z' fill='url(%23g)'/%3E%3Cpath d='M18 24l7 17 7-12 7 12 7-17' fill='none' stroke='white' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261229-2">
+  <link rel="stylesheet" href="/styles.css?v=20261231-4">
 </head>
 <body>
   <main id="login-screen" class="login-screen">
     <section class="login-card">
-      <div class="brand-mark large">S</div>
-      <p class="eyebrow">SMART HIRING, SIMPLIFIED</p>
+      <div class="brand-mark large" aria-hidden="true"><svg viewBox="0 0 64 64"><defs><linearGradient id="login-diamond" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#818cf8"/><stop offset="1" stop-color="#4f46e5"/></linearGradient></defs><path d="M32 4 56 28 32 60 8 28Z" fill="url(#login-diamond)"/><path d="M18 24l7 17 7-12 7 12 7-17" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <p class="eyebrow">WONDERS AT WORK, PEOPLE FIRST</p>
+      <div class="login-role-switch" role="group" aria-label="Sign-in type">
+        <button id="hr-login-mode" class="selected" type="button">HR Login</button>
+        <button id="admin-login-mode" type="button">Admin</button>
+      </div>
       <h1 id="login-title">Welcome back</h1>
       <p id="login-subtitle" class="login-subtitle">Sign in to your HR workspace.</p>
       <div id="login-error" class="alert error hidden" role="alert"></div>
       <form id="login-form">
-        <label>Name<input id="login-name" autocomplete="name" placeholder="Your name" required></label>
-        <label>Gmail ID<input id="login-email" type="email" autocomplete="username" placeholder="you@gmail.com" required></label>
+        <label>Email address<input id="login-email" type="email" autocomplete="username" placeholder="you@example.com" required></label>
         <label>Password<input id="login-password" type="password" autocomplete="current-password" placeholder="Enter your password" required></label>
         <button class="button primary full" type="submit">Sign In <span aria-hidden="true">→</span></button>
       </form>
-      <p id="login-register-prompt" class="login-subtitle">New to SmartHire? <button id="show-registration" class="text-button" type="button">Create an account</button></p>
+      <p id="login-register-prompt" class="login-subtitle">New to WondrHire? <button id="show-registration" class="text-button" type="button">Create an account</button></p>
       <div id="registration-error" class="alert error hidden" role="alert"></div>
       <form id="registration-form" class="hidden">
         <label>Name<input id="register-name" autocomplete="name" placeholder="Your name" maxlength="100" required></label>
-        <label>Gmail ID<input id="register-email" type="email" autocomplete="email" placeholder="you@gmail.com" maxlength="255" required></label>
+        <label>Email address<input id="register-email" type="email" autocomplete="email" placeholder="you@example.com" maxlength="255" required></label>
         <label>Password<input id="register-password" type="password" autocomplete="new-password" placeholder="At least 4 characters" minlength="4" maxlength="1024" required></label>
         <label>Confirm password<input id="register-password-confirm" type="password" autocomplete="new-password" placeholder="Re-enter your password" minlength="4" maxlength="1024" required></label>
         <button class="button primary full" type="submit">Create Account <span aria-hidden="true">→</span></button>
         <p class="login-subtitle">Already have an account? <button id="show-login" class="text-button" type="button">Sign in</button></p>
       </form>
-      <p class="login-foot">SmartHire <span>·</span> HR workspace</p>
+      <div id="admin-login-error" class="alert error hidden" role="alert"></div>
+      <form id="admin-login-form" class="hidden">
+        <label>Email address<input id="admin-login-email" type="email" autocomplete="username" placeholder="admin@example.com" required></label>
+        <label>Password<input id="admin-login-password" type="password" autocomplete="current-password" placeholder="Enter admin password" required></label>
+        <button class="button primary full" type="submit">Admin Sign In <span aria-hidden="true">→</span></button>
+      </form>
+      <div id="admin-setup-error" class="alert error hidden" role="alert"></div>
+      <form id="admin-setup-form" class="hidden">
+        <label>Admin name<input id="admin-setup-name" autocomplete="name" placeholder="Administrator name" maxlength="100" required></label>
+        <label>Email address<input id="admin-setup-email" type="email" autocomplete="email" placeholder="admin@example.com" maxlength="255" required></label>
+        <label>Password<input id="admin-setup-password" type="password" autocomplete="new-password" placeholder="At least 4 characters" minlength="4" maxlength="1024" required></label>
+        <label>Confirm password<input id="admin-setup-password-confirm" type="password" autocomplete="new-password" placeholder="Re-enter your password" minlength="4" maxlength="1024" required></label>
+        <button class="button primary full" type="submit">Create Admin Account <span aria-hidden="true">→</span></button>
+      </form>
+      <p class="login-foot">WondrHire <span>·</span> HR workspace</p>
     </section>
   </main>
 
   <div id="app" class="app-shell hidden">
     <header class="topbar">
-      <a class="brand" href="#" aria-label="SmartHire home"><span class="brand-mark">S</span><span>Smart<span>Hire</span></span></a>
-      <nav class="mode-switch" aria-label="Workspace mode">
+      <a class="brand" href="#" aria-label="WondrHire home"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64"><defs><linearGradient id="top-diamond" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#818cf8"/><stop offset="1" stop-color="#4f46e5"/></linearGradient></defs><path d="M32 4 56 28 32 60 8 28Z" fill="url(#top-diamond)"/><path d="M18 24l7 17 7-12 7 12 7-17" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Wondr<span>Hire</span></span></a>
+      <nav id="workspace-nav" class="mode-switch" aria-label="Workspace mode">
         <button id="tab-upload" class="mode-tab active" type="button">Upload Resume</button>
         <button id="tab-view" class="mode-tab" type="button">View Resumes</button>
       </nav>
@@ -49,7 +67,7 @@
         <button id="account-menu-trigger" class="account-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span id="user-avatar" class="user-avatar">HR</span><span id="user-name" class="user-name">HR User</span><span class="menu-chevron" aria-hidden="true">⌄</span></button>
         <div id="account-menu" class="account-menu hidden" role="menu">
           <button type="button" role="menuitem" data-account-action="settings"><span>⚙</span>Account settings</button>
-          <button id="manage-accounts-menu-item" class="hidden" type="button" role="menuitem" data-account-action="accounts"><span>＋</span>Create HR account</button>
+          <button id="manage-accounts-menu-item" class="hidden" type="button" role="menuitem" data-account-action="accounts"><span>＋</span>Manage HR Accounts</button>
           <button type="button" role="menuitem" data-account-action="activity"><span>◷</span>Activity history</button>
           <div class="menu-divider"></div>
           <button type="button" role="menuitem" data-account-action="logout"><span>↪</span>Sign out</button>
@@ -58,7 +76,21 @@
     </header>
 
     <div class="workspace">
-      <div class="workspace-heading"><div><h1 id="page-title">Add a candidate</h1></div>
+      <section id="admin-dashboard" class="admin-dashboard hidden" aria-labelledby="admin-dashboard-title">
+        <div class="admin-intro">
+          <p class="eyebrow">WONDRHIRE · ADMIN CONTROL</p>
+          <h1 id="admin-dashboard-title">Workspace overview</h1>
+          <p>Monitor HR activity, manage access, and review the candidate library.</p>
+          <button id="admin-manage-accounts" class="button admin-cta" type="button">Manage HR accounts <span aria-hidden="true">→</span></button>
+        </div>
+        <div class="admin-dashboard-metrics">
+          <article class="admin-stat-card"><span class="admin-stat-icon active">●</span><div><small>Active HR users</small><strong id="admin-active-count">—</strong><span>Seen in the last 90 seconds</span></div></article>
+          <article class="admin-stat-card"><span class="admin-stat-icon profiles">▤</span><div><small>Candidate profiles</small><strong id="admin-profile-total">0</strong><span>Across the workspace</span></div></article>
+          <article class="admin-stat-card"><span class="admin-stat-icon selected">✓</span><div><small>Selected</small><strong id="admin-selected-count">0</strong><span>Profiles marked selected</span></div></article>
+          <article class="admin-stat-card"><span class="admin-stat-icon review">◷</span><div><small>Needs review</small><strong id="admin-review-count">0</strong><span>On hold or future consideration</span></div></article>
+        </div>
+      </section>
+      <div id="workspace-heading" class="workspace-heading"><div><h1 id="page-title">Add a candidate</h1></div>
         <details class="overview-dropdown">
           <summary><span class="overview-icon">▤</span>Overview<span class="menu-chevron" aria-hidden="true">⌄</span></summary>
           <div class="overview-menu" aria-label="Candidate overview">
@@ -98,14 +130,14 @@
                 <label>Full name <em>*</em><input id="full_name" name="full_name" class="control" maxlength="160" required placeholder="Candidate name"></label>
                 <label>Email ID <em>*</em><input id="email" name="email" class="control" type="email" maxlength="320" required placeholder="name@email.com"></label>
                 <label>Phone number <em>*</em><input id="phone" name="phone" class="control" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="10-digit phone number"></label>
-                <label>PAN / Aadhaar number <em>*</em><input id="identity_number" name="identity_number" class="control" maxlength="32" autocomplete="off" required></label>
+                <label>PAN / Aadhaar number <input id="identity_number" name="identity_number" class="control" maxlength="32" autocomplete="off"></label>
                 <label>Assigned job role <em>*</em><select id="role" name="role" class="control" required></select></label>
               </div>
             </fieldset>
             <fieldset class="form-section">
               <legend>Location, experience &amp; compensation</legend>
               <div class="form-grid two">
-                <label>Current location <em>*</em><input id="current_location" name="current_location" class="control" required maxlength="160" placeholder="City, country"></label>
+                <label>Current location <em>*</em><input id="current_location" name="current_location" class="control" list="preferred-location-options" required maxlength="100" placeholder="Select or type current location"></label>
                 <label>Preferred location 1
                   <input id="preferred_location" name="preferred_location" class="control" list="preferred-location-options" maxlength="160" placeholder="Select or type preferred location">
                   <datalist id="preferred-location-options">
@@ -218,7 +250,7 @@
           <button id="export-excel" class="button secondary small" type="button">↓ Export Excel</button>
         </section>
         <div id="candidate-grid" class="candidate-grid"></div>
-        <div id="empty-state" class="empty-state hidden"><span class="empty-icon">⌕</span><h3>No candidates found</h3><p>Try adjusting your filters or add a new candidate.</p><button id="empty-upload-button" type="button" class="button primary">Upload Resume</button></div>
+        <div id="empty-state" class="empty-state hidden"><span class="empty-icon">⌕</span><h3>No candidates found</h3><p id="empty-state-message">Try adjusting your filters or add a new candidate.</p><button id="empty-upload-button" type="button" class="button primary">Upload Resume</button></div>
       </section>
     </div>
   </div>
@@ -258,6 +290,12 @@
           <label>New password<input id="new-password" class="control" type="password" autocomplete="new-password" minlength="4" required><small>Use at least 4 characters.</small></label>
           <div class="settings-actions"><button class="button secondary" type="submit">Update password</button></div>
         </form>
+        <form id="delete-account-form" class="settings-section">
+          <h3>Delete account</h3>
+          <p class="delete-account-note">This removes your HR sign-in. Candidate profiles and resumes will be kept. The only administrator account cannot be deleted.</p>
+          <label>Current password<input id="delete-account-password" class="control" type="password" autocomplete="current-password" required></label>
+          <div class="settings-actions"><button class="button danger" type="submit">Delete my account</button></div>
+        </form>
       </div>
     </section>
   </div>
@@ -278,20 +316,33 @@
   <div id="accounts-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="accounts-title">
     <div class="modal-backdrop" data-close-accounts></div>
     <section class="modal-dialog settings-dialog">
-      <header class="modal-header"><div><span class="settings-mark">＋</span><div><h2 id="accounts-title">Create HR account</h2><p>Only administrators can add HR workspace accounts.</p></div></div><button class="icon-button" type="button" data-close-accounts aria-label="Close">×</button></header>
+      <header class="modal-header"><div><span class="settings-mark">＋</span><div><h2 id="accounts-title">Manage HR Accounts</h2><p>Manage account profiles and see who is currently active.</p></div></div><button class="icon-button" type="button" data-close-accounts aria-label="Close">×</button></header>
       <div class="settings-content">
-        <form id="create-account-form" class="settings-section">
-          <h3>New account</h3>
-          <label>Name<input id="new-account-name" class="control" maxlength="100" autocomplete="name" required></label>
-          <label>Gmail ID<input id="new-account-email" class="control" type="email" maxlength="255" autocomplete="email" required></label>
-          <label>Password<input id="new-account-password" class="control" type="password" minlength="4" maxlength="1024" autocomplete="new-password" required><small>Use at least 4 characters.</small></label>
-          <div class="settings-actions"><button class="button primary" type="submit">Create account</button></div>
+        <section id="active-users-section" class="settings-section">
+          <h3>Active now (<span id="active-user-count">0</span>)</h3>
+          <div id="active-user-list" class="activity-list"></div>
+          <small>Names only. Users inactive for 90 seconds are no longer shown.</small>
+        </section>
+        <section class="settings-section"><h3>All HR accounts</h3><div id="hr-account-list" class="activity-list"></div></section>
+      </div>
+    </section>
+  </div>
+  <div id="hr-account-edit-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="hr-account-edit-title">
+    <div class="modal-backdrop" data-close-hr-account-edit></div>
+    <section class="modal-dialog settings-dialog">
+      <header class="modal-header"><div><span class="settings-mark">✎</span><div><h2 id="hr-account-edit-title">Edit HR account</h2><p>Update this user’s profile or reset their password.</p></div></div><button class="icon-button" type="button" data-close-hr-account-edit aria-label="Close">×</button></header>
+      <div class="settings-content">
+        <form id="edit-hr-account-form" class="settings-section">
+          <input id="edit-hr-account-id" type="hidden">
+          <label>Name<input id="edit-hr-account-name" class="control" maxlength="100" autocomplete="name" required></label>
+          <label>Email ID<input id="edit-hr-account-email" class="control" type="email" maxlength="255" autocomplete="email" required></label>
+          <label>Reset password<input id="edit-hr-account-password" class="control" type="password" minlength="4" maxlength="1024" autocomplete="new-password"><small>Leave blank to keep the current password. Passwords are never displayed.</small></label>
+          <div class="settings-actions"><button class="button secondary" type="button" data-close-hr-account-edit>Cancel</button><button class="button primary" type="submit">Save changes</button></div>
         </form>
-        <section class="settings-section"><h3>Existing HR accounts</h3><div id="hr-account-list" class="activity-list"></div></section>
       </div>
     </section>
   </div>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
-  <script src="/app.js?v=20261230-10" defer></script>
+  <script src="/app.js?v=20261231-6" defer></script>
 </body>
 </html>

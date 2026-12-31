@@ -12,18 +12,19 @@ import uuid
 import zipfile
 from io import BytesIO
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from threading import Lock
 from typing import Annotated
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel
-from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, cast, create_engine, func, or_, select, update
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, cast, create_engine, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -33,13 +34,13 @@ STATIC_DIR = BASE_DIR / "static"
 load_dotenv(BASE_DIR.parent / ".env")
 DATABASE_URL = os.getenv("DATABASE_URL", "mysql+pymysql://root:yourpassword@localhost:3306/smarthire")
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "./uploads")).expanduser().resolve()
-HR_EMAIL = os.getenv("HR_EMAIL", "hr@example.com").strip().lower()
-HR_PASSWORD = os.getenv("HR_PASSWORD", "")
-HR_DISPLAY_NAME = os.getenv("HR_DISPLAY_NAME", "")
 JWT_SECRET = os.getenv("JWT_SECRET", "")
 TOKEN_TTL_HOURS = int(os.getenv("TOKEN_TTL_HOURS", "8"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "20")) * 1024 * 1024
 APP_PORT = int(os.getenv("APP_PORT", "8000"))
+SESSION_HEARTBEAT_INTERVAL_SECONDS = 30
+ACTIVE_SESSION_TIMEOUT_SECONDS = 90
+ADMIN_SETUP_LOCK = Lock()
 ALLOWED_EXTENSIONS = {".pdf", ".jpeg", ".jpg", ".png", ".docx"}
 STATUSES = {"select", "hold", "reject", "future"}
 MIN_PASSWORD_LENGTH = 4
@@ -101,11 +102,19 @@ class HRAccount(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(), default=datetime.now, onupdate=datetime.now)
 
 
+class HRLoginSession(Base):
+    __tablename__ = "hr_login_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("hr_accounts.id"), nullable=False, index=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(), nullable=False, index=True, default=datetime.now)
+
+
 class ActivityLog(Base):
     __tablename__ = "activity_logs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    actor_id: Mapped[str] = mapped_column(ForeignKey("hr_accounts.id"), nullable=False, index=True)
+    actor_id: Mapped[str | None] = mapped_column(ForeignKey("hr_accounts.id"), nullable=True, index=True)
     candidate_id: Mapped[str | None] = mapped_column(ForeignKey("candidates.id", ondelete="SET NULL"), nullable=True, index=True)
     event_type: Mapped[str] = mapped_column(String(50), nullable=False)
     summary: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -113,7 +122,6 @@ class ActivityLog(Base):
 
 
 class LoginRequest(BaseModel):
-    username: str = ""
     email: str
     password: str
 
@@ -129,9 +137,19 @@ class ProfileUpdateRequest(BaseModel):
     email: str
 
 
+class HRAccountUpdateRequest(BaseModel):
+    display_name: str
+    email: str
+    new_password: str | None = None
+
+
 class PasswordUpdateRequest(BaseModel):
     current_password: str
     new_password: str
+
+
+class AccountDeleteRequest(BaseModel):
+    current_password: str
 
 
 class BulkStatusRequest(BaseModel):
@@ -144,16 +162,16 @@ def _b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
-def _create_token(account: HRAccount) -> str:
+def _create_token(account: HRAccount, session_id: str) -> str:
     now = int(time.time())
     header = _b64url(b'{"alg":"HS256","typ":"JWT"}')
-    payload = _b64url(json.dumps({"sub": account.id, "ver": account.token_version, "iat": now, "exp": now + TOKEN_TTL_HOURS * 3600}).encode())
+    payload = _b64url(json.dumps({"sub": account.id, "ver": account.token_version, "sid": session_id, "iat": now, "exp": now + TOKEN_TTL_HOURS * 3600}).encode())
     unsigned = f"{header}.{payload}"
     signature = _b64url(hmac.new(JWT_SECRET.encode(), unsigned.encode(), hashlib.sha256).digest())
     return f"{unsigned}.{signature}"
 
 
-def _decode_token(token: str) -> tuple[str, int]:
+def _decode_token(token: str) -> tuple[str, int, str | None]:
     import base64
     try:
         header, payload, signature = token.split(".")
@@ -164,7 +182,10 @@ def _decode_token(token: str) -> tuple[str, int]:
         claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
         if int(claims["exp"]) < int(time.time()) or not isinstance(claims["sub"], str):
             raise ValueError("expired")
-        return claims["sub"], int(claims["ver"])
+        session_id = claims.get("sid")
+        if session_id is not None and not isinstance(session_id, str):
+            raise ValueError("session")
+        return claims["sub"], int(claims["ver"]), session_id
     except (ValueError, KeyError, TypeError, OverflowError, binascii.Error, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=401, detail="Your session has expired. Please sign in again.") from exc
 
@@ -191,21 +212,14 @@ def _account_dict(account: HRAccount) -> dict:
     return {"id": account.id, "name": account.display_name, "email": account.email, "is_admin": account.is_admin}
 
 
+def _start_login_session(db: Session, account: HRAccount) -> str:
+    session_id = str(uuid.uuid4())
+    db.add(HRLoginSession(id=session_id, account_id=account.id, last_seen_at=datetime.now()))
+    return session_id
+
+
 def _log_activity(db: Session, account: HRAccount, event_type: str, summary: str, candidate_id: str | None = None) -> None:
     db.add(ActivityLog(actor_id=account.id, candidate_id=candidate_id, event_type=event_type, summary=summary))
-
-
-def _record_or_validate_bootstrap_account() -> None:
-    with SessionLocal() as db:
-        if db.scalar(select(HRAccount.id).limit(1)):
-            return
-        if not HR_PASSWORD or len(HR_PASSWORD) < MIN_PASSWORD_LENGTH:
-            raise RuntimeError(f"Set HR_PASSWORD to at least {MIN_PASSWORD_LENGTH} characters before the first SmartHire startup.")
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", HR_EMAIL):
-            raise RuntimeError("Set a valid HR_EMAIL before the first SmartHire startup.")
-        display_name = HR_DISPLAY_NAME.strip() or re.sub(r"[._+-]+", " ", HR_EMAIL.split("@", 1)[0]).strip().title() or "HR User"
-        db.add(HRAccount(display_name=display_name, email=HR_EMAIL, password_hash=_hash_password(HR_PASSWORD), is_admin=True))
-        db.commit()
 
 
 def get_db():
@@ -214,15 +228,17 @@ def get_db():
 
 
 def current_user(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
     db: Annotated[Session, Depends(get_db)],
 ) -> HRAccount:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(status_code=401, detail="Sign in to continue.")
-    account_id, token_version = _decode_token(credentials.credentials)
+    account_id, token_version, session_id = _decode_token(credentials.credentials)
     account = db.get(HRAccount, account_id)
     if account is None or account.token_version != token_version:
         raise HTTPException(status_code=401, detail="Your session has expired. Please sign in again.")
+    request.state.hr_session_id = session_id or hashlib.sha256(credentials.credentials.encode()).hexdigest()
     return account
 
 
@@ -375,13 +391,9 @@ def _normalize_identity_number(identity_number: str) -> str | None:
     return normalized or None
 
 
-def _require_identity_number(identity_number: str | None) -> str:
+def _ensure_identity_number_unique(db: Session, identity_number: str | None, exclude_candidate_id: str | None = None) -> None:
     if not identity_number:
-        raise HTTPException(status_code=422, detail="PAN/Aadhaar number is required.")
-    return identity_number
-
-
-def _ensure_identity_number_unique(db: Session, identity_number: str, exclude_candidate_id: str | None = None) -> None:
+        return
     query = select(Candidate.id).where(Candidate.identity_number == identity_number)
     if exclude_candidate_id:
         query = query.where(Candidate.id != exclude_candidate_id)
@@ -392,13 +404,12 @@ def _ensure_identity_number_unique(db: Session, identity_number: str, exclude_ca
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     if len(JWT_SECRET.encode("utf-8")) < 32:
-        raise RuntimeError("Set a JWT_SECRET of at least 32 characters before starting SmartHire.")
+        raise RuntimeError("Set a JWT_SECRET of at least 32 characters before starting WondrHire.")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    _record_or_validate_bootstrap_account()
     yield
 
 
-app = FastAPI(title="SmartHire API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="WondrHire API", version="1.0.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -418,21 +429,57 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/api/auth/login")
-def login(payload: LoginRequest, db: Annotated[Session, Depends(get_db)]):
+def _authenticate_account(payload: LoginRequest, db: Session, expected_admin: bool | None = None) -> dict:
     email = payload.email.strip().lower()
     password = payload.password
     account = db.scalar(select(HRAccount).where(func.lower(HRAccount.email) == email))
     if (
         account is None
-        or (payload.username.strip() and account.display_name.casefold() != payload.username.strip().casefold())
+        or (expected_admin is not None and account.is_admin != expected_admin)
         or not _verify_password(password, account.password_hash)
     ):
-        raise HTTPException(status_code=401, detail="Name, email, or password is incorrect.")
-    return {"access_token": _create_token(account), "token_type": "bearer", **_account_dict(account)}
+        raise HTTPException(status_code=401, detail="Email or password is incorrect, or the account type does not match.")
+    session_id = _start_login_session(db, account)
+    db.commit()
+    return {"access_token": _create_token(account, session_id), "token_type": "bearer", **_account_dict(account)}
 
 
-def _new_hr_account(db: Session, payload: HRAccountCreateRequest) -> HRAccount:
+@app.get("/api/auth/admin/status")
+def admin_setup_status(db: Annotated[Session, Depends(get_db)]):
+    admin_exists = db.scalar(select(HRAccount.id).where(HRAccount.is_admin.is_(True)).limit(1)) is not None
+    return {"setup_required": not admin_exists}
+
+
+@app.post("/api/auth/admin/setup", status_code=201)
+def setup_admin_account(payload: HRAccountCreateRequest, db: Annotated[Session, Depends(get_db)]):
+    with ADMIN_SETUP_LOCK:
+        if db.scalar(select(HRAccount.id).where(HRAccount.is_admin.is_(True)).limit(1)):
+            raise HTTPException(status_code=409, detail="The administrator account has already been set up.")
+        account = _new_hr_account(db, payload, is_admin=True)
+        db.flush()
+        _log_activity(db, account, "account.admin_setup", "Created the administrator account.")
+        session_id = _start_login_session(db, account)
+        db.commit()
+        db.refresh(account)
+    return {"access_token": _create_token(account, session_id), "token_type": "bearer", **_account_dict(account)}
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, db: Annotated[Session, Depends(get_db)]):
+    return _authenticate_account(payload, db)
+
+
+@app.post("/api/auth/hr/login")
+def hr_login(payload: LoginRequest, db: Annotated[Session, Depends(get_db)]):
+    return _authenticate_account(payload, db, expected_admin=False)
+
+
+@app.post("/api/auth/admin/login")
+def admin_login(payload: LoginRequest, db: Annotated[Session, Depends(get_db)]):
+    return _authenticate_account(payload, db, expected_admin=True)
+
+
+def _new_hr_account(db: Session, payload: HRAccountCreateRequest, is_admin: bool = False) -> HRAccount:
     display_name = payload.display_name.strip()
     email = payload.email.strip().lower()
     if not display_name or len(display_name) > 100:
@@ -447,7 +494,7 @@ def _new_hr_account(db: Session, payload: HRAccountCreateRequest) -> HRAccount:
         display_name=display_name,
         email=email,
         password_hash=_hash_password(payload.password),
-        is_admin=False,
+        is_admin=is_admin,
     )
     db.add(new_account)
     return new_account
@@ -458,12 +505,15 @@ def register_hr_account(
     payload: HRAccountCreateRequest,
     db: Annotated[Session, Depends(get_db)],
 ):
+    if not db.scalar(select(HRAccount.id).where(HRAccount.is_admin.is_(True)).limit(1)):
+        raise HTTPException(status_code=409, detail="Set up the administrator account before HR users register.")
     new_account = _new_hr_account(db, payload)
     db.flush()
     _log_activity(db, new_account, "account.registered", f"Registered HR account for {new_account.display_name}.")
+    session_id = _start_login_session(db, new_account)
     db.commit()
     db.refresh(new_account)
-    return {"access_token": _create_token(new_account), "token_type": "bearer", **_account_dict(new_account)}
+    return {"access_token": _create_token(new_account, session_id), "token_type": "bearer", **_account_dict(new_account)}
 
 
 @app.get("/api/hr-accounts")
@@ -471,21 +521,107 @@ def list_hr_accounts(
     _: Annotated[HRAccount, Depends(admin_user)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    accounts = db.scalars(select(HRAccount).order_by(HRAccount.display_name)).all()
+    accounts = db.scalars(
+        select(HRAccount).where(HRAccount.is_admin.is_(False)).order_by(HRAccount.display_name)
+    ).all()
     return [_account_dict(account) for account in accounts]
 
 
-@app.post("/api/hr-accounts", status_code=201)
-def create_hr_account(
-    payload: HRAccountCreateRequest,
+@app.get("/api/hr-accounts/active")
+def list_active_hr_accounts(
+    _: Annotated[HRAccount, Depends(admin_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    active_since = datetime.now() - timedelta(seconds=ACTIVE_SESSION_TIMEOUT_SECONDS)
+    users = db.execute(
+        select(HRAccount.id, HRAccount.display_name)
+        .join(HRLoginSession, HRLoginSession.account_id == HRAccount.id)
+        .where(HRLoginSession.last_seen_at >= active_since, HRAccount.is_admin.is_(False))
+        .distinct()
+        .order_by(HRAccount.display_name)
+    ).all()
+    return {"count": len(users), "users": [{"name": name} for _, name in users]}
+
+
+@app.put("/api/hr-accounts/{account_id}")
+def update_hr_account(
+    account_id: str,
+    payload: HRAccountUpdateRequest,
     account: Annotated[HRAccount, Depends(admin_user)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    new_account = _new_hr_account(db, payload)
-    _log_activity(db, account, "account.created", f"Created HR account for {new_account.display_name} ({new_account.email}).")
+    hr_account = db.get(HRAccount, account_id)
+    if hr_account is None or hr_account.is_admin:
+        raise HTTPException(status_code=404, detail="HR account not found.")
+    display_name = payload.display_name.strip()
+    email = payload.email.strip().lower()
+    if not display_name or len(display_name) > 100:
+        raise HTTPException(status_code=422, detail="Name must contain 1–100 characters.")
+    if len(email) > 255 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(status_code=422, detail="Enter a valid Gmail/email address.")
+    existing = db.scalar(select(HRAccount.id).where(func.lower(HRAccount.email) == email, HRAccount.id != hr_account.id))
+    if existing:
+        raise HTTPException(status_code=409, detail="That email address is already in use.")
+    hr_account.display_name = display_name
+    hr_account.email = email
+    if payload.new_password:
+        if len(payload.new_password) < MIN_PASSWORD_LENGTH or len(payload.new_password) > 1024:
+            raise HTTPException(status_code=422, detail=f"New password must contain at least {MIN_PASSWORD_LENGTH} characters.")
+        hr_account.password_hash = _hash_password(payload.new_password)
+        hr_account.token_version += 1
+        db.execute(delete(HRLoginSession).where(HRLoginSession.account_id == hr_account.id))
+    _log_activity(db, account, "account.updated", f"Updated HR account for {hr_account.display_name}.")
     db.commit()
-    db.refresh(new_account)
-    return _account_dict(new_account)
+    db.refresh(hr_account)
+    return _account_dict(hr_account)
+
+
+@app.delete("/api/hr-accounts/{account_id}")
+def delete_hr_account(
+    account_id: str,
+    account: Annotated[HRAccount, Depends(admin_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    hr_account = db.get(HRAccount, account_id)
+    if hr_account is None or hr_account.is_admin:
+        raise HTTPException(status_code=404, detail="HR account not found.")
+    deleted_name = hr_account.display_name
+    db.execute(update(ActivityLog).where(ActivityLog.actor_id == hr_account.id).values(actor_id=None))
+    db.execute(delete(HRLoginSession).where(HRLoginSession.account_id == hr_account.id))
+    db.delete(hr_account)
+    _log_activity(db, account, "account.deleted", f"Deleted HR account: {deleted_name}.")
+    db.commit()
+    return {"status": "deleted"}
+
+
+@app.post("/api/account/session/heartbeat")
+def heartbeat_login_session(
+    request: Request,
+    account: Annotated[HRAccount, Depends(current_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    session_id = request.state.hr_session_id
+    login_session = db.get(HRLoginSession, session_id)
+    if login_session is None:
+        login_session = HRLoginSession(id=session_id, account_id=account.id, last_seen_at=datetime.now())
+        db.add(login_session)
+    elif login_session.account_id != account.id:
+        raise HTTPException(status_code=401, detail="Your session has expired. Please sign in again.")
+    else:
+        login_session.last_seen_at = datetime.now()
+    db.commit()
+    return {"status": "ok"}
+
+
+@app.post("/api/account/session/logout")
+def end_login_session(
+    request: Request,
+    _: Annotated[HRAccount, Depends(current_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    db.execute(delete(HRLoginSession).where(HRLoginSession.id == request.state.hr_session_id))
+    db.commit()
+    return {"status": "ok"}
 
 
 @app.get("/api/account/profile")
@@ -530,10 +666,38 @@ def update_account_password(
         raise HTTPException(status_code=422, detail="Choose a password different from the current password.")
     account.password_hash = _hash_password(payload.new_password)
     account.token_version += 1
+    db.execute(delete(HRLoginSession).where(HRLoginSession.account_id == account.id))
+    session_id = _start_login_session(db, account)
     _log_activity(db, account, "account.password", "Changed HR account password.")
     db.commit()
     db.refresh(account)
-    return {"access_token": _create_token(account), "token_type": "bearer"}
+    return {"access_token": _create_token(account, session_id), "token_type": "bearer"}
+
+
+@app.delete("/api/account")
+def delete_account(
+    payload: AccountDeleteRequest,
+    account: Annotated[HRAccount, Depends(current_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    if not _verify_password(payload.current_password, account.password_hash):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if account.is_admin and not db.scalar(
+        select(HRAccount.id).where(HRAccount.is_admin.is_(True), HRAccount.id != account.id).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="The only administrator account cannot be deleted.")
+
+    account_name = account.display_name
+    db.execute(update(ActivityLog).where(ActivityLog.actor_id == account.id).values(actor_id=None))
+    db.add(ActivityLog(
+        actor_id=None,
+        event_type="account.deleted",
+        summary=f"Deleted HR account: {account_name}.",
+    ))
+    db.execute(delete(HRLoginSession).where(HRLoginSession.account_id == account.id))
+    db.delete(account)
+    db.commit()
+    return {"status": "deleted"}
 
 
 @app.get("/api/activity")
@@ -544,14 +708,14 @@ def list_activity(
 ):
     records = db.execute(
         select(ActivityLog, HRAccount.display_name, HRAccount.email)
-        .join(HRAccount, HRAccount.id == ActivityLog.actor_id)
+        .outerjoin(HRAccount, HRAccount.id == ActivityLog.actor_id)
         .order_by(ActivityLog.created_at.desc())
         .limit(limit)
     ).all()
     return [
         {
             "id": record.id, "event_type": record.event_type, "summary": record.summary,
-            "created_at": record.created_at.isoformat(), "actor_name": actor_name, "actor_email": actor_email,
+            "created_at": record.created_at.isoformat(), "actor_name": actor_name or "Deleted HR account", "actor_email": actor_email or "",
         }
         for record, actor_name, actor_email in records
     ]
@@ -568,7 +732,7 @@ def list_candidate_activity(
         raise HTTPException(status_code=404, detail="Candidate profile not found.")
     records = db.execute(
         select(ActivityLog, HRAccount.display_name, HRAccount.email)
-        .join(HRAccount, HRAccount.id == ActivityLog.actor_id)
+        .outerjoin(HRAccount, HRAccount.id == ActivityLog.actor_id)
         .where(ActivityLog.candidate_id == candidate_id)
         .order_by(ActivityLog.created_at.desc())
         .limit(limit)
@@ -576,7 +740,7 @@ def list_candidate_activity(
     return [
         {
             "id": record.id, "event_type": record.event_type, "summary": record.summary,
-            "created_at": record.created_at.isoformat(), "actor_name": actor_name, "actor_email": actor_email,
+            "created_at": record.created_at.isoformat(), "actor_name": actor_name or "Deleted HR account", "actor_email": actor_email or "",
         }
         for record, actor_name, actor_email in records
     ]
@@ -750,7 +914,7 @@ async def create_candidate(
     account: Annotated[HRAccount, Depends(current_user)], db: Annotated[Session, Depends(get_db)],
     full_name: Annotated[str, Form()], email: Annotated[str, Form()], phone: Annotated[str, Form()],
     role: Annotated[str, Form()], current_location: Annotated[str, Form()],
-    identity_number: Annotated[str, Form()],
+    identity_number: Annotated[str, Form()] = "",
     preferred_location: Annotated[str, Form()] = "", experience: Annotated[float, Form()] = 0,
     preferred_location_2: Annotated[str, Form()] = "", preferred_location_3: Annotated[str, Form()] = "",
     notice_period: Annotated[str, Form()] = "", current_salary: Annotated[str, Form()] = "",
@@ -763,7 +927,7 @@ async def create_candidate(
     content, filename, file_type, file_mime, file_size = await _read_attachment(file)
     values = _form_values(full_name, email, phone, role, current_location, preferred_location, preferred_location_2, preferred_location_3, identity_number, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
     _validate_optional_lengths(values)
-    _ensure_identity_number_unique(db, _require_identity_number(values["identity_number"]))
+    _ensure_identity_number_unique(db, values["identity_number"])
     saved_filename = None
     try:
         if filename and content is not None:
@@ -791,7 +955,7 @@ async def update_candidate(
     candidate_id: str, account: Annotated[HRAccount, Depends(current_user)], db: Annotated[Session, Depends(get_db)],
     full_name: Annotated[str, Form()], email: Annotated[str, Form()], phone: Annotated[str, Form()],
     role: Annotated[str, Form()], current_location: Annotated[str, Form()],
-    identity_number: Annotated[str, Form()],
+    identity_number: Annotated[str, Form()] = "",
     preferred_location: Annotated[str, Form()] = "", experience: Annotated[float, Form()] = 0,
     preferred_location_2: Annotated[str, Form()] = "", preferred_location_3: Annotated[str, Form()] = "",
     notice_period: Annotated[str, Form()] = "", current_salary: Annotated[str, Form()] = "",
@@ -808,7 +972,7 @@ async def update_candidate(
     content, filename, file_type, file_mime, file_size = await _read_attachment(file)
     values = _form_values(full_name, email, phone, role, current_location, preferred_location, preferred_location_2, preferred_location_3, identity_number, experience, notice_period, current_salary, expected_salary, education, skills, status, parsed_date.isoformat(), remarks, feedback)
     _validate_optional_lengths(values)
-    _ensure_identity_number_unique(db, _require_identity_number(values["identity_number"]), candidate_id)
+    _ensure_identity_number_unique(db, values["identity_number"], candidate_id)
     old_path = candidate.file_path
     new_path = None
     try:

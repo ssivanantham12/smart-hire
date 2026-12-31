@@ -17,7 +17,7 @@
   ];
   const STATUS_LABEL = { select: "Select", hold: "Hold", reject: "Reject", future: "Consider in Future" };
   const FILE_TYPES = ["PDF", "JPEG", "PNG", "DOCX", "MANUAL"];
-  const state = { token: null, user: null, candidates: [], visibleCandidates: [], file: null, filePreviewUrl: null, modalObjectUrl: null, editingId: null, duplicateId: null, modalCandidate: null, pendingDeleteId: null, filterStatus: "", dateMode: "all", menuId: null };
+  const state = { token: null, user: null, candidates: [], visibleCandidates: [], file: null, filePreviewUrl: null, modalObjectUrl: null, editingId: null, duplicateId: null, modalCandidate: null, pendingDeleteId: null, filterStatus: "", dateMode: "all", menuId: null, heartbeatTimer: null, heartbeatFailed: false, loginMode: "hr", showHrRegistration: false, adminSetupRequired: false, hrAccounts: [] };
   const $ = (id) => document.getElementById(id);
   const safe = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
   const dateToday = () => new Date().toLocaleDateString("en-CA");
@@ -70,33 +70,79 @@
   }
   function showLogin() { $("login-screen").classList.remove("hidden"); $("app").classList.add("hidden"); }
   function showApp() { $("login-screen").classList.add("hidden"); $("app").classList.remove("hidden"); }
+  function setLoginMode(mode) {
+    state.loginMode = mode;
+    const isHr = mode === "hr";
+    $("hr-login-mode").classList.toggle("selected", isHr);
+    $("admin-login-mode").classList.toggle("selected", !isHr);
+    $("login-form").classList.toggle("hidden", !isHr || state.showHrRegistration);
+    $("registration-form").classList.toggle("hidden", !isHr || !state.showHrRegistration);
+    $("admin-login-form").classList.toggle("hidden", isHr || state.adminSetupRequired);
+    $("admin-setup-form").classList.toggle("hidden", isHr || !state.adminSetupRequired);
+    $("login-title").textContent = isHr
+      ? state.showHrRegistration ? "Create your account" : "Welcome back"
+      : state.adminSetupRequired ? "Set up administrator" : "Administrator sign in";
+    $("login-subtitle").textContent = isHr
+      ? state.showHrRegistration ? "Create an HR account to access WondrHire." : state.adminSetupRequired ? "Set up an administrator before new HR accounts can register." : "Sign in to your HR workspace."
+      : state.adminSetupRequired ? "Create the one-time administrator account for this workspace." : "Sign in to manage HR accounts.";
+    $("login-register-prompt").classList.toggle("hidden", !isHr || state.showHrRegistration || state.adminSetupRequired);
+    $("login-error").classList.add("hidden");
+    $("registration-error").classList.add("hidden");
+    $("admin-login-error").classList.add("hidden");
+    $("admin-setup-error").classList.add("hidden");
+  }
+  async function refreshAdminSetupStatus() {
+    const response = await fetch("/api/auth/admin/status");
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "Unable to check administrator setup.");
+    state.adminSetupRequired = result.setup_required;
+    setLoginMode(state.loginMode);
+  }
+  function startSessionHeartbeat() {
+    if (state.heartbeatTimer) window.clearInterval(state.heartbeatTimer);
+    const heartbeat = async () => {
+      if (!state.token) return;
+      try {
+        await api("/api/account/session/heartbeat", { method: "POST" });
+        state.heartbeatFailed = false;
+        if (state.user?.is_admin) await refreshActiveUsers(false);
+      } catch (error) {
+        if (state.token && !state.heartbeatFailed) toast(`Active-user status could not refresh: ${error.message}`, true);
+        state.heartbeatFailed = true;
+      }
+    };
+    heartbeat();
+    state.heartbeatTimer = window.setInterval(heartbeat, 30000);
+  }
   function syncModalLock() {
     document.body.style.overflow = [...document.querySelectorAll(".modal")].some((modal) => !modal.classList.contains("hidden")) ? "hidden" : "";
   }
   function setUser(user) {
     state.user = user; $("user-name").textContent = user.name;
     $("user-avatar").textContent = user.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+    $("app").classList.toggle("admin-mode", user.is_admin);
+    $("tab-upload").classList.toggle("hidden", user.is_admin);
+    $("empty-upload-button").classList.toggle("hidden", user.is_admin);
     $("manage-accounts-menu-item").classList.toggle("hidden", !user.is_admin);
+    $("delete-account-form").classList.toggle("hidden", user.is_admin);
   }
   function persistUser(user) {
     setUser(user);
     storageSet("smarthire_user", JSON.stringify({ name: user.name, email: user.email, is_admin: user.is_admin }));
   }
-  async function login(username, email, password) {
-    const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, email, password }) });
+  async function login(email, password, accountType) {
+    const loginPath = accountType === "admin" ? "/api/auth/admin/login" : "/api/auth/hr/login";
+    const response = await fetch(loginPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.detail || "Unable to sign in.");
     state.token = result.access_token; storageSet("smarthire_token", state.token);
-    persistUser({ name: result.name, email: result.email, is_admin: result.is_admin }); showApp(); await refreshCandidates(); toast(`Welcome, ${result.name}.`);
+    persistUser({ name: result.name, email: result.email, is_admin: result.is_admin });
+    showApp(); switchTab(result.is_admin ? "view" : "upload"); startSessionHeartbeat(); await refreshCandidates(); toast(`Welcome, ${result.name}.`);
   }
   function showRegistrationView(showRegistration) {
-    $("login-title").textContent = showRegistration ? "Create your account" : "Welcome back";
-    $("login-subtitle").textContent = showRegistration ? "Create an HR account to access SmartHire." : "Sign in to your HR workspace.";
-    $("login-form").classList.toggle("hidden", showRegistration);
-    $("login-register-prompt").classList.toggle("hidden", showRegistration);
-    $("registration-form").classList.toggle("hidden", !showRegistration);
+    state.showHrRegistration = showRegistration;
     $("registration-error").classList.add("hidden");
-    $("login-error").classList.add("hidden");
+    setLoginMode("hr");
   }
   async function registerAccount(event) {
     event.preventDefault();
@@ -122,9 +168,11 @@
       storageSet("smarthire_token", state.token);
       persistUser({ name: result.name, email: result.email, is_admin: result.is_admin });
       showApp();
+      switchTab("upload");
+      startSessionHeartbeat();
       await refreshCandidates();
       $("registration-form").reset();
-      toast(`Welcome to SmartHire, ${result.name}.`);
+      toast(`Welcome to WondrHire, ${result.name}.`);
     } catch (registrationError) {
       error.textContent = registrationError.message;
       error.classList.remove("hidden");
@@ -132,16 +180,80 @@
       button.disabled = false;
     }
   }
+  async function setupAdminAccount(event) {
+    event.preventDefault();
+    const error = $("admin-setup-error");
+    if ($("admin-setup-password").value !== $("admin-setup-password-confirm").value) {
+      error.textContent = "Passwords do not match.";
+      error.classList.remove("hidden");
+      return;
+    }
+    const button = $("admin-setup-form").querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/auth/admin/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          display_name: $("admin-setup-name").value,
+          email: $("admin-setup-email").value,
+          password: $("admin-setup-password").value,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "Unable to create the administrator account.");
+      state.adminSetupRequired = false;
+      state.token = result.access_token;
+      storageSet("smarthire_token", state.token);
+      persistUser({ name: result.name, email: result.email, is_admin: result.is_admin });
+      showApp();
+      switchTab("view");
+      startSessionHeartbeat();
+      await refreshCandidates();
+      $("admin-setup-form").reset();
+      toast("Administrator account created.");
+    } catch (errorMessage) {
+      error.textContent = errorMessage.message;
+      error.classList.remove("hidden");
+    } finally {
+      button.disabled = false;
+    }
+  }
   function logout(notify = true) {
+    const sessionToken = state.token;
+    if (state.heartbeatTimer) window.clearInterval(state.heartbeatTimer);
+    state.heartbeatTimer = null;
+    if (notify && sessionToken) {
+      fetch("/api/account/session/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        keepalive: true,
+      }).then((response) => {
+        if (!response.ok && response.status !== 401) toast("The login session will expire automatically.", true);
+      }).catch(() => toast("The login session will expire automatically.", true));
+    }
     state.token = null; state.user = null; state.candidates = []; state.visibleCandidates = [];
     if (state.filePreviewUrl) URL.revokeObjectURL(state.filePreviewUrl);
     if (state.modalObjectUrl) URL.revokeObjectURL(state.modalObjectUrl);
     state.filePreviewUrl = null; state.modalObjectUrl = null; state.modalCandidate = null;
     document.querySelectorAll(".modal").forEach((modal) => modal.classList.add("hidden"));
     document.body.style.overflow = "";
+    $("app").classList.remove("admin-mode", "admin-editing");
+    $("admin-dashboard").classList.add("hidden");
+    $("workspace-heading").classList.remove("hidden");
+    $("tab-upload").classList.remove("hidden");
     $("account-menu").classList.add("hidden"); $("account-menu-trigger").setAttribute("aria-expanded", "false");
     storageRemove("smarthire_token"); storageRemove("smarthire_user");
-    $("login-password").value = ""; $("login-name").value = ""; $("registration-form").reset(); $("login-error").classList.add("hidden"); clearForm(); showLogin();
+    $("login-password").value = ""; $("registration-form").reset(); $("login-error").classList.add("hidden"); clearForm(); showLogin();
+    $("admin-login-password").value = "";
+    $("admin-setup-form").reset();
+    state.showHrRegistration = false;
+    switchTab("upload");
+    setLoginMode("hr");
+    refreshAdminSetupStatus().catch((error) => {
+      $("login-error").textContent = `Unable to check administrator setup: ${error.message}`;
+      $("login-error").classList.remove("hidden");
+    });
     if (notify) toast("You have been signed out.");
   }
   function optionsFor(select, entries, placeholder, includeRoles = false) {
@@ -165,6 +277,9 @@
     $("kpi-hold").textContent = hold;
     $("kpi-reject").textContent = rejected;
     $("kpi-future").textContent = future;
+    $("admin-profile-total").textContent = count;
+    $("admin-selected-count").textContent = selected;
+    $("admin-review-count").textContent = hold + future;
   }
   async function refreshCandidates() {
     state.candidates = await api("/api/resumes"); stats(); refreshFilterOptions(); renderCandidates();
@@ -240,11 +355,22 @@
   }
   function switchTab(tab) {
     const viewing = tab === "view";
+    const isAdmin = state.user?.is_admin === true;
+    if (!viewing && isAdmin && !state.editingId) {
+      toast("Admins can edit existing profiles but cannot upload new resumes.", true);
+      return;
+    }
+    $("app").classList.toggle("admin-editing", isAdmin && !viewing);
+    $("admin-dashboard").classList.toggle("hidden", !isAdmin || !viewing);
+    $("workspace-heading").classList.toggle("hidden", isAdmin && viewing);
     $("upload-view").classList.toggle("hidden", viewing); $("list-view").classList.toggle("hidden", !viewing);
     $("tab-upload").classList.toggle("active", !viewing); $("tab-view").classList.toggle("active", viewing);
-    $("page-title").textContent = viewing ? "Candidate profiles" : "Add a candidate";
+    $("page-title").textContent = viewing ? "Candidate profiles" : isAdmin ? "Edit candidate profile" : state.editingId ? "Edit candidate" : "Add a candidate";
     if (viewing) renderCandidates();
     else $("export-excel").disabled = true;
+    $("empty-state-message").textContent = isAdmin
+      ? "No candidate profiles are available yet. HR users can add profiles to this workspace."
+      : "Try adjusting your filters or add a new candidate.";
   }
   async function exportExcel() {
     try {
@@ -290,12 +416,13 @@
       select.disabled = false;
     }
   }
-  async function openSettings() {
+  function openSettings() {
     $("account-menu").classList.add("hidden");
     $("account-menu-trigger").setAttribute("aria-expanded", "false");
     $("settings-name").value = state.user?.name || "";
     $("settings-email").value = state.user?.email || "";
     $("current-password").value = ""; $("new-password").value = "";
+    $("delete-account-password").value = "";
     $("settings-modal").classList.remove("hidden"); syncModalLock();
   }
   function closeSettings() {
@@ -303,7 +430,23 @@
     syncModalLock();
   }
   function activityEntries(records) {
-    return records.length ? records.map((record) => `<article class="activity-entry"><span class="activity-dot"></span><div><p>${safe(record.summary)}</p><small>${safe(record.actor_name)} · ${safe(record.actor_email)}</small><time>${safe(new Date(record.created_at).toLocaleString())}</time></div></article>`).join("") : `<p class="activity-empty">No activity recorded yet.</p>`;
+    return records.length ? records.map((record) => `<article class="activity-entry"><span class="activity-dot"></span><div><p>${safe(record.summary)}</p><small>${safe(record.actor_email ? `${record.actor_name} · ${record.actor_email}` : record.actor_name)}</small><time>${safe(new Date(record.created_at).toLocaleString())}</time></div></article>`).join("") : `<p class="activity-empty">No activity recorded yet.</p>`;
+  }
+  async function refreshActiveUsers(reportError = true) {
+    if (!state.user?.is_admin) return;
+    const list = $("active-user-list");
+    try {
+      const result = await api("/api/hr-accounts/active");
+      $("active-user-count").textContent = String(result.count);
+      $("admin-active-count").textContent = String(result.count);
+      list.innerHTML = result.users.length
+        ? result.users.map((user) => `<article class="activity-entry"><span class="activity-dot"></span><div><p>${safe(user.name)}</p></div></article>`).join("")
+        : `<p class="activity-empty">No users are currently signed in.</p>`;
+    } catch (error) {
+      $("admin-active-count").textContent = "—";
+      list.textContent = error.message;
+      if (reportError) toast(error.message, true);
+    }
   }
   async function openActivity() {
     $("account-menu").classList.add("hidden");
@@ -342,9 +485,13 @@
     $("accounts-modal").classList.remove("hidden");
     $("hr-account-list").innerHTML = `<p class="activity-empty">Loading accounts…</p>`;
     syncModalLock();
+    await Promise.all([refreshActiveUsers(), refreshHRAccounts()]);
+  }
+  async function refreshHRAccounts() {
     try {
       const accounts = await api("/api/hr-accounts");
-      $("hr-account-list").innerHTML = accounts.length ? accounts.map((account) => `<article class="activity-entry"><span class="activity-dot"></span><div><p>${safe(account.name)}${account.is_admin ? " · Administrator" : " · HR"}</p><small>${safe(account.email)}</small></div></article>`).join("") : `<p class="activity-empty">No HR accounts found.</p>`;
+      state.hrAccounts = accounts;
+      $("hr-account-list").innerHTML = accounts.length ? accounts.map((account) => `<article class="activity-entry hr-account-entry"><span class="activity-dot"></span><div class="hr-account-details"><p>${safe(account.name)} · HR</p><small>${safe(account.email)}</small></div><div class="hr-account-actions"><button class="button secondary small" type="button" data-edit-hr-account="${safe(account.id)}">Edit</button><button class="button danger small" type="button" data-delete-hr-account="${safe(account.id)}">Delete</button></div></article>`).join("") : `<p class="activity-empty">No HR accounts found.</p>`;
     } catch (error) {
       $("hr-account-list").textContent = error.message;
       toast(error.message, true);
@@ -354,28 +501,54 @@
     $("accounts-modal").classList.add("hidden");
     syncModalLock();
   }
-  async function createHRAccount(event) {
+  function openHRAccountEdit(accountId) {
+    const account = state.hrAccounts.find((item) => item.id === accountId);
+    if (!account) return;
+    $("edit-hr-account-id").value = account.id;
+    $("edit-hr-account-name").value = account.name;
+    $("edit-hr-account-email").value = account.email;
+    $("edit-hr-account-password").value = "";
+    $("hr-account-edit-modal").classList.remove("hidden");
+    syncModalLock();
+  }
+  function closeHRAccountEdit() {
+    $("hr-account-edit-modal").classList.add("hidden");
+    $("edit-hr-account-form").reset();
+    syncModalLock();
+  }
+  async function saveHRAccount(event) {
     event.preventDefault();
-    const form = $("create-account-form");
+    const form = $("edit-hr-account-form");
     const button = form.querySelector('button[type="submit"]');
     button.disabled = true;
     try {
-      const account = await api("/api/hr-accounts", {
-        method: "POST",
+      const account = await api(`/api/hr-accounts/${encodeURIComponent($("edit-hr-account-id").value)}`, {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          display_name: $("new-account-name").value,
-          email: $("new-account-email").value,
-          password: $("new-account-password").value,
+          display_name: $("edit-hr-account-name").value,
+          email: $("edit-hr-account-email").value,
+          new_password: $("edit-hr-account-password").value || null,
         }),
       });
-      form.reset();
-      toast(`Created HR account for ${account.name}.`);
-      await openAccounts();
+      closeHRAccountEdit();
+      toast(`Updated HR account for ${account.name}.`);
+      await Promise.all([refreshHRAccounts(), refreshActiveUsers()]);
     } catch (error) {
       toast(error.message, true);
     } finally {
       button.disabled = false;
+    }
+  }
+  async function deleteHRAccount(accountId) {
+    const account = state.hrAccounts.find((item) => item.id === accountId);
+    if (!account || !window.confirm(`Delete the HR account for ${account.name}? Candidate profiles and resumes will be kept.`)) return;
+    try {
+      await api(`/api/hr-accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" });
+      toast(`Deleted HR account for ${account.name}.`);
+      await Promise.all([refreshHRAccounts(), refreshActiveUsers()]);
+    } catch (error) {
+      toast(error.message, true);
     }
   }
   async function saveAccountProfile(event) {
@@ -397,6 +570,26 @@
       toast("Password updated. Other sessions have been signed out.");
     } catch (error) { toast(error.message, true); }
     finally { if (button) button.disabled = false; }
+  }
+  async function deleteAccount(event) {
+    event.preventDefault();
+    if (!window.confirm("Delete your HR account? Candidate profiles and resumes will be kept. This cannot be undone.")) return;
+    const form = $("delete-account-form");
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      await api("/api/account", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current_password: $("delete-account-password").value }),
+      });
+      logout(false);
+      toast("Account deleted. Candidate profiles and resumes were kept.");
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
   }
   function setProfileStatus(status) {
     const label = STATUS_LABEL[status] || STATUS_LABEL.select;
@@ -431,6 +624,7 @@
   function clearForm() {
     $("candidate-form").reset(); $("profile_date").value = dateToday(); setProfileStatus("select"); $("form-mode").classList.add("hidden");
     state.editingId = null; state.duplicateId = null; $("duplicate-alert").classList.add("hidden"); clearFile(); $("save-button").lastElementChild.previousElementSibling.textContent = "Save Candidate";
+    $("clear-button").textContent = state.user?.is_admin ? "Cancel" : "Clear Form";
   }
   function formData() {
     const data = new FormData($("candidate-form"));
@@ -443,6 +637,7 @@
     Object.entries(candidate).forEach(([key, value]) => { const field = $(key); if (field && value != null) field.value = value; });
     setProfileStatus(candidate.status);
     $("form-mode").classList.remove("hidden"); $("save-button").querySelector("span").textContent = "Update Candidate";
+    $("clear-button").textContent = state.user?.is_admin ? "Cancel editing" : "Clear Form";
     $("candidate-form").dataset.hadFile = candidate.has_file ? "true" : "false";
     if (candidate.has_file) {
       $("attachment-card").classList.remove("hidden"); $("attachment-name").textContent = candidate.file_name; $("attachment-meta").textContent = `${candidate.file_type} · ${prettySize(candidate.file_size || 0)}`;
@@ -470,6 +665,10 @@
   }
   async function saveCandidate(event) {
     event.preventDefault();
+    if (state.user?.is_admin && !state.editingId) {
+      toast("Admins can update existing profiles but cannot create new ones.", true);
+      return;
+    }
     const phone = $("phone").value.trim();
     if (!/^[0-9]{10}$/.test(phone)) {
       $("phone").setCustomValidity("Invalid phone number. Enter exactly 10 digits.");
@@ -480,12 +679,6 @@
     }
     $("phone").setCustomValidity("");
     const identityNumber = $("identity_number").value.replace(/[\s-]+/g, "");
-    if (!identityNumber) {
-      $("identity_number").setCustomValidity("PAN / Aadhaar number is required.");
-      $("identity_number").reportValidity();
-      $("identity_number").focus();
-      return;
-    }
     $("identity_number").setCustomValidity("");
     const button = $("save-button"); button.disabled = true;
     try {
@@ -641,7 +834,25 @@
     let timer; return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), delay); };
   }
   function wireEvents() {
-    $("login-form").addEventListener("submit", async (event) => { event.preventDefault(); $("login-error").classList.add("hidden"); const button = event.submitter; if (button) button.disabled = true; try { await login($("login-name").value, $("login-email").value, $("login-password").value); } catch (error) { $("login-error").textContent = error.message; $("login-error").classList.remove("hidden"); } finally { if (button) button.disabled = false; } });
+    $("hr-login-mode").addEventListener("click", () => setLoginMode("hr"));
+    $("admin-login-mode").addEventListener("click", () => setLoginMode("admin"));
+    $("login-form").addEventListener("submit", async (event) => { event.preventDefault(); $("login-error").classList.add("hidden"); const button = event.submitter; if (button) button.disabled = true; try { await login($("login-email").value, $("login-password").value, "hr"); } catch (error) { $("login-error").textContent = error.message; $("login-error").classList.remove("hidden"); } finally { if (button) button.disabled = false; } });
+    $("admin-login-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const errorNode = $("admin-login-error");
+      const button = event.submitter;
+      if (button) button.disabled = true;
+      errorNode.classList.add("hidden");
+      try {
+        await login($("admin-login-email").value, $("admin-login-password").value, "admin");
+      } catch (error) {
+        errorNode.textContent = error.message;
+        errorNode.classList.remove("hidden");
+      } finally {
+        if (button) button.disabled = false;
+      }
+    });
+    $("admin-setup-form").addEventListener("submit", setupAdminAccount);
     $("show-registration").addEventListener("click", () => showRegistrationView(true));
     $("show-login").addEventListener("click", () => showRegistrationView(false));
     $("registration-form").addEventListener("submit", registerAccount);
@@ -652,12 +863,24 @@
     $("account-menu").addEventListener("click", (event) => {
       const action = event.target.closest("[data-account-action]")?.dataset.accountAction;
       if (action === "settings") openSettings();
+      if (action === "accounts") openAccounts();
       if (action === "activity") openActivity();
       if (action === "logout") { $("account-menu").classList.add("hidden"); logout(); }
     });
+    $("admin-manage-accounts").addEventListener("click", openAccounts);
+    $("hr-account-list").addEventListener("click", async (event) => {
+      const edit = event.target.closest("[data-edit-hr-account]");
+      const remove = event.target.closest("[data-delete-hr-account]");
+      if (edit) openHRAccountEdit(edit.dataset.editHrAccount);
+      if (remove) await deleteHRAccount(remove.dataset.deleteHrAccount);
+    });
+    $("edit-hr-account-form").addEventListener("submit", saveHRAccount);
     $("profile-settings-form").addEventListener("submit", saveAccountProfile);
     $("password-settings-form").addEventListener("submit", saveAccountPassword);
+    $("delete-account-form").addEventListener("submit", deleteAccount);
     $("settings-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-settings]")) closeSettings(); });
+    $("accounts-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-accounts]")) closeAccounts(); });
+    $("hr-account-edit-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-hr-account-edit]")) closeHRAccountEdit(); });
     $("activity-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-activity]")) closeActivity(); });
     $("candidate-grid").addEventListener("change", (event) => {
       const select = event.target.closest("[data-card-status]");
@@ -673,7 +896,11 @@
     $("dropzone").addEventListener("dragleave", () => $("dropzone").classList.remove("dragover"));
     $("dropzone").addEventListener("drop", (event) => { event.preventDefault(); $("dropzone").classList.remove("dragover"); setFile(event.dataTransfer.files[0]); });
     $("remove-file-button").addEventListener("click", () => { clearFile(); if (state.editingId) $("candidate-form").dataset.hadFile = "true"; });
-    $("preview-file-button").addEventListener("click", previewLocalFile); $("clear-button").addEventListener("click", clearForm);
+    $("preview-file-button").addEventListener("click", previewLocalFile); $("clear-button").addEventListener("click", () => {
+      const isAdmin = state.user?.is_admin === true;
+      clearForm();
+      if (isAdmin) switchTab("view");
+    });
     $("status-trigger").addEventListener("click", () => {
       const options = $("status-options"); const open = options.classList.contains("hidden");
       options.classList.toggle("hidden", !open); $("status-trigger").setAttribute("aria-expanded", String(open));
@@ -708,7 +935,7 @@
     $("confirm-delete").addEventListener("click", deleteCandidate);
     $("modal-download").addEventListener("click", () => { if (state.modalCandidate) downloadResume(state.modalCandidate); });
     $("resume-modal").addEventListener("click", (event) => { if (event.target.closest("[data-close-modal]")) closeModal(); });
-    document.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeModal(); closeSettings(); closeActivity(); closeDeleteConfirmation(); state.menuId = null; renderCandidates(); } });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeModal(); closeSettings(); closeActivity(); closeAccounts(); closeHRAccountEdit(); closeCandidateHistory(); closeDeleteConfirmation(); state.menuId = null; renderCandidates(); } });
     document.addEventListener("click", (event) => {
       if (!event.target.closest(".candidate-actions") && state.menuId) { state.menuId = null; renderCandidates(); }
       if (!event.target.closest(".status-picker")) { $("status-options").classList.add("hidden"); $("status-trigger").setAttribute("aria-expanded", "false"); }
@@ -718,9 +945,25 @@
   async function init() {
     populateRoleSelects(); $("profile_date").value = dateToday(); wireEvents();
     const token = storageGet("smarthire_token");
-    if (!token) { showLogin(); return; }
+    if (!token) {
+      showLogin();
+      try {
+        await refreshAdminSetupStatus();
+      } catch (error) {
+        $("login-error").textContent = `Unable to check administrator setup: ${error.message}`;
+        $("login-error").classList.remove("hidden");
+      }
+      return;
+    }
     state.token = token;
-    try { showApp(); const user = await api("/api/account/profile"); persistUser(user); await refreshCandidates(); }
+    try {
+      showApp();
+      const user = await api("/api/account/profile");
+      persistUser(user);
+      switchTab(user.is_admin ? "view" : "upload");
+      startSessionHeartbeat();
+      await refreshCandidates();
+    }
     catch { logout(false); }
   }
   init();
